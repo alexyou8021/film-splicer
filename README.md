@@ -41,10 +41,17 @@ GitHub Pages can only host static files, so the page lives there and the server
 host that runs Docker with a persistent disk works.
 
 **1. Deploy the server on Render.** In the Render dashboard choose
-**New > Blueprint** and pick this repo. `render.yaml` creates a Docker web service
-with a 20 GB disk at `/data`, a generated `FILMTOOL_TOKEN`, and CORS allowed for
-`https://alexyou8021.github.io`. A persistent disk needs a paid instance; without
-one, every deploy wipes the videos and database. Check Render's current pricing.
+**New > Blueprint** and pick this repo. `render.yaml` creates a free Docker web
+service with a generated `FILMTOOL_TOKEN` and CORS allowed for
+`https://alexyou8021.github.io`.
+
+The free plan has no persistent disk, so **every redeploy or restart deletes all
+games, videos and the database.** Free instances also sleep after a while
+without visits (the next visit waits about a minute) and have little memory,
+so re-encoding long videos can be slow or fail; files that only need rewrapping
+are fine. Before relying on it, move storage off the server (videos in cloud
+storage such as R2, the database in a hosted Postgres), or switch to a paid
+instance and add a `disk:` mounted at `/data`.
 
 **2. Point the page at it.** In this repo on GitHub: **Settings > Secrets and
 variables > Actions > Variables**, add `FILMTOOL_API_URL` with the Render URL

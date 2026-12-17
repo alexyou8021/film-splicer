@@ -1,16 +1,15 @@
 # Render blueprint: New > Blueprint in the Render dashboard, pick this repo.
-# A persistent disk needs a paid instance type; without one, every deploy or
-# restart wipes the videos and database.
+#
+# Free plan, no persistent disk: videos and the database live on the
+# instance's own disk and are lost on every redeploy or restart, and the free
+# instance sleeps when idle. Fine for trying it out; move storage off the
+# server (cloud storage + hosted database) before relying on it.
 services:
   - type: web
     name: film-splicer
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /api/health
-    disk:
-      name: film-data
-      mountPath: /data
-      sizeGB: 20
     envVars:
       - key: FILMTOOL_TOKEN
         generateValue: true
