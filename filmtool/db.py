@@ -1,7 +1,6 @@
 """SQLite storage for games, points and tagged events."""
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from pathlib import Path
@@ -91,16 +90,3 @@ def replace_auto_points(conn, game_id: int, segments) -> None:
         [(game_id, float(s), float(e)) for s, e in segments],
     )
     conn.commit()
-
-
-def activity_path(game_id: int) -> Path:
-    return data_dir() / f"activity_{game_id}.json"
-
-
-def save_activity(game_id: int, activity: dict) -> None:
-    activity_path(game_id).write_text(json.dumps(activity))
-
-
-def load_activity(game_id: int) -> dict | None:
-    p = activity_path(game_id)
-    return json.loads(p.read_text()) if p.exists() else None
