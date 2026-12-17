@@ -16,7 +16,7 @@ python3 -m venv .venv
 ```
 
 ```bash
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -r requirements-dev.txt
 ```
 
 ## Upload website
@@ -32,9 +32,42 @@ watch in the browser.
 
 Uploads stream to `data/uploads/<upload id>/` and are deleted once the game is
 merged. If processing fails (a duplicate, say), the upload is kept so you can
-retry without uploading again; leftover uploads are cleared after a day. The
-site runs on your computer and has no login, so don't expose it to the internet
-as is.
+retry without uploading again; leftover uploads are cleared after a day.
+
+## Hosting: page on GitHub Pages, server on Render
+
+GitHub Pages can only host static files, so the page lives there and the server
+(Python + ffmpeg + database + videos) runs on a host. Render is set up here; any
+host that runs Docker with a persistent disk works.
+
+**1. Deploy the server on Render.** In the Render dashboard choose
+**New > Blueprint** and pick this repo. `render.yaml` creates a Docker web service
+with a 20 GB disk at `/data`, a generated `FILMTOOL_TOKEN`, and CORS allowed for
+`https://alexyou8021.github.io`. A persistent disk needs a paid instance; without
+one, every deploy wipes the videos and database. Check Render's current pricing.
+
+**2. Point the page at it.** In this repo on GitHub: **Settings > Secrets and
+variables > Actions > Variables**, add `FILMTOOL_API_URL` with the Render URL
+(for example `https://film-splicer.onrender.com`), then re-run the
+**Deploy page to GitHub Pages** workflow.
+
+**3. Open the page** at https://alexyou8021.github.io/film-splicer/ and enter the
+access token (find `FILMTOOL_TOKEN` in the Render service's Environment tab)
+under **Server settings**. It's saved in that browser. Share the token only with
+people who should upload.
+
+How it fits together:
+
+| Setting | Where | What it does |
+|---|---|---|
+| `FILMTOOL_TOKEN` | server | Every API call needs `Authorization: Bearer <token>`. Video playback uses links signed with it that expire after 6 hours. |
+| `FILMTOOL_CORS_ORIGINS` | server | Comma-separated sites allowed to call the API from a browser. |
+| `FILMTOOL_DATA` | server | Where the database, videos and uploads live (`/data` in Docker). |
+| `FILMTOOL_API_URL` | GitHub repo variable | Written into the page's `config.js` when it deploys. |
+
+`filmtool serve` refuses to listen on a public address unless `FILMTOOL_TOKEN`
+is set. Uploads go through the server, which is fine for now; for very large
+files, uploading straight to cloud storage (such as R2) is the next step.
 
 ## Command line
 
@@ -131,7 +164,9 @@ filmtool/
   db.py      SQLite schema, queries and upgrades for older databases
   ingest.py  validation, chunk ordering, duplicate check, joining and normalizing
   video.py   video metadata via ffprobe
-  server.py  upload website API (FastAPI)
-  static/    upload page
+  server.py  upload website API (FastAPI): token, CORS, signed video links
+  static/    upload page (also deployed to GitHub Pages)
+.github/workflows/pages.yml   deploys the page to GitHub Pages
+Dockerfile, render.yaml       server hosting
 tests/
 ```

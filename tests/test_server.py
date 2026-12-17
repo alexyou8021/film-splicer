@@ -70,7 +70,9 @@ def test_duplicate_keeps_upload_for_retry(client):
 
 def test_bad_requests(client):
     c, tmp = client
-    assert c.put("/api/uploads/../../etc/files/0", params={"name": "x"}, content=b"x").status_code == 404
+    # a path-traversal attempt is refused (404 or 405 depending on how the URL is normalized)
+    assert c.put("/api/uploads/../../etc/files/0", params={"name": "x"}, content=b"x").status_code in (404, 405)
+    assert c.put("/api/uploads/..%2F..%2Fetc/files/0", params={"name": "x"}, content=b"x").status_code in (404, 405)
     assert c.put("/api/uploads/" + "0" * 32 + "/files/0", params={"name": "x"}, content=b"x").status_code == 404
     uid = c.post("/api/uploads").json()["upload_id"]
     assert c.put(f"/api/uploads/{uid}/files/99", params={"name": "x"}, content=b"x").status_code == 400
@@ -88,3 +90,65 @@ def test_safe_name():
     assert safe_name("C:\\Users\\me\\GX010123.MP4") == "GX010123.MP4"
     assert safe_name("we;ird$name.mov") == "we_ird_name.mov"
     assert safe_name("") == "video"
+
+
+@pytest.fixture()
+def secured(tmp_path, monkeypatch):
+    monkeypatch.setenv("FILMTOOL_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("FILMTOOL_TOKEN", "s3cret")
+    monkeypatch.setenv("FILMTOOL_CORS_ORIGINS", "https://alexyou8021.github.io")
+    with TestClient(create_app()) as c:
+        yield c, tmp_path
+
+
+AUTH = {"Authorization": "Bearer s3cret"}
+
+
+def test_token_is_required(secured):
+    c, tmp = secured
+    assert c.get("/api/health").json() == {"ok": True, "auth_required": True}
+    assert c.get("/api/games").status_code == 401
+    assert c.get("/api/games", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert c.post("/api/uploads").status_code == 401
+    assert c.get("/api/games", headers=AUTH).status_code == 200
+    assert c.get("/").status_code == 200  # the page itself is public
+
+
+def test_signed_video_links(secured):
+    c, tmp = secured
+    uid = c.post("/api/uploads", headers=AUTH).json()["upload_id"]
+    c.put(f"/api/uploads/{uid}/files/0", params={"name": "a.mp4"}, content=make(tmp / "a.mp4"), headers=AUTH)
+    job = c.post(f"/api/uploads/{uid}/ingest", json={}, headers=AUTH).json()
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{job['id']}", headers=AUTH).json()
+        if j["status"] == "done":
+            break
+        time.sleep(0.1)
+    link = j["result"]["video_url"]
+    assert "sig=" in link and c.get(link).status_code == 200
+    g = c.get("/api/games", headers=AUTH).json()[0]
+    assert "path" not in g and "fingerprint" not in g and "sig=" in g["video_url"]
+    assert c.get("/api/games/1/video").status_code == 403                      # no signature
+    assert c.get(link.replace("sig=", "sig=0")).status_code == 403            # tampered
+    from filmtool.server import video_link
+    old = video_link("s3cret", 1, now=time.time() - 7 * 3600)
+    assert c.get(old).status_code == 403                                       # expired
+
+
+def test_cors_only_for_allowed_site(secured):
+    c, _ = secured
+    pre = {"Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "authorization"}
+    ok = c.options("/api/uploads/x/files/0", headers={"Origin": "https://alexyou8021.github.io", **pre})
+    assert ok.status_code == 200 and ok.headers["access-control-allow-origin"] == "https://alexyou8021.github.io"
+    bad = c.options("/api/games", headers={"Origin": "https://evil.example", **pre})
+    assert "access-control-allow-origin" not in bad.headers
+    # a 401 still carries CORS headers, so the page can show "wrong token"
+    r = c.get("/api/games", headers={"Origin": "https://alexyou8021.github.io"})
+    assert r.status_code == 401 and r.headers["access-control-allow-origin"] == "https://alexyou8021.github.io"
+
+
+def test_serve_refuses_public_address_without_token(monkeypatch):
+    from filmtool.cli import main
+    monkeypatch.delenv("FILMTOOL_TOKEN", raising=False)
+    with pytest.raises(SystemExit, match="without an access token"):
+        main(["serve", "--host", "0.0.0.0"])

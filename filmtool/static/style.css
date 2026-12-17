@@ -39,3 +39,5 @@ td:last-child { text-align: right; }
 #player { margin-bottom: 14px; }
 .player-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 video { width: 100%; background: #000; border-radius: 6px; max-height: 60vh; }
+.conn { margin-left: auto; font-size: 13px; }
+header button { font-size: 13px; padding: 4px 10px; }

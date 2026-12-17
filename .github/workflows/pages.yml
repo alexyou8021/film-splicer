@@ -1,0 +1,41 @@
+name: Deploy page to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["filmtool/static/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Point the page at the hosted server
+        env:
+          API_URL: ${{ vars.FILMTOOL_API_URL }}
+        run: |
+          mkdir -p site
+          cp -r filmtool/static/. site/
+          # JSON-encode the URL so any value is safe inside the script.
+          printf 'window.FILMTOOL_CONFIG = { apiBase: %s };\n' \
+            "$(python3 -c 'import json, os; print(json.dumps(os.environ.get("API_URL", "")))')" > site/config.js
+          cat site/config.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

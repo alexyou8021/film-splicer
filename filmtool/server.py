@@ -6,6 +6,8 @@ then runs the same ingestion as the command line, one game at a time.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import queue
 import re
@@ -17,7 +19,8 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -28,6 +31,33 @@ STATIC = Path(__file__).parent / "static"
 UPLOAD_ID = re.compile(r"^[0-9a-f]{32}$")
 MAX_FILES = 50
 STALE_UPLOAD_SECONDS = 24 * 3600
+VIDEO_LINK_SECONDS = 6 * 3600
+OPEN_PATHS = {"/api/health"}  # reachable without the access token
+
+
+def settings() -> dict:
+    """Read configuration from the environment.
+
+    FILMTOOL_TOKEN         access token; when set, every API call needs it
+    FILMTOOL_CORS_ORIGINS  comma-separated sites allowed to call the API from a
+                           browser, e.g. https://alexyou8021.github.io
+    """
+    origins = [o.strip().rstrip("/") for o in os.environ.get("FILMTOOL_CORS_ORIGINS", "").split(",") if o.strip()]
+    return {"token": os.environ.get("FILMTOOL_TOKEN") or None, "origins": origins}
+
+
+def sign_video(secret: str, game_id: int, expires: int) -> str:
+    return hmac.new(secret.encode(), f"video:{game_id}:{expires}".encode(), hashlib.sha256).hexdigest()
+
+
+def video_link(secret: Optional[str], game_id: int, now: Optional[float] = None) -> str:
+    """Path for playing a game's video. A <video> tag can't send the token,
+    so when a token is set the link carries an expiring signature instead."""
+    path = f"/api/games/{game_id}/video"
+    if not secret:
+        return path
+    expires = int((now or time.time()) + VIDEO_LINK_SECONDS)
+    return f"{path}?expires={expires}&sig={sign_video(secret, game_id, expires)}"
 
 
 def uploads_dir() -> Path:
@@ -119,6 +149,7 @@ class Jobs:
                               for n, s in zip(r.source_names, r.sources)],
                     "duration": m["duration"], "width": m["display_width"],
                     "height": m["display_height"], "size": m["size"],
+                    "video_url": video_link(settings()["token"], r.game_id),
                 }
                 shutil.rmtree(upload, ignore_errors=True)  # the merged copy is all we keep
                 self._set(job, status="done", progress=1.0, result=result)
@@ -133,10 +164,34 @@ class Jobs:
 
 
 def create_app() -> FastAPI:
+    cfg = settings()
+    token = cfg["token"]
     app = FastAPI(title="filmtool")
     conn = db.connect()
     jobs = Jobs()
     clear_stale_uploads()
+
+    @app.middleware("http")
+    async def require_token(request: Request, call_next):
+        path = request.url.path
+        if (token and path.startswith("/api/") and path not in OPEN_PATHS
+                and request.method != "OPTIONS" and not re.fullmatch(r"/api/games/\d+/video", path)):
+            given = request.headers.get("authorization", "")
+            if not hmac.compare_digest(given.encode(), f"Bearer {token}".encode()):
+                return JSONResponse({"detail": "Access token missing or wrong"}, status_code=401)
+        return await call_next(request)
+
+    if cfg["origins"]:
+        # Added after the token check so it wraps it: error responses carry CORS headers too.
+        app.add_middleware(
+            CORSMiddleware, allow_origins=cfg["origins"],
+            allow_methods=["GET", "POST", "PUT", "DELETE"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "auth_required": bool(token)}
 
     def upload_or_404(upload_id: str) -> Path:
         d = uploads_dir() / upload_id
@@ -204,18 +259,25 @@ def create_app() -> FastAPI:
 
     @app.get("/api/games")
     def games():
-        return db.list_games(conn)
+        out = []
+        for g in db.list_games(conn):
+            g = {k: v for k, v in g.items() if k not in ("path", "fingerprint")}  # no server paths
+            g["video_url"] = video_link(token, g["id"]) if g["status"] == "ready" else None
+            out.append(g)
+        return out
 
     @app.get("/api/games/{game_id}/video")
-    def video(game_id: int):
+    def video(game_id: int, expires: int = 0, sig: str = ""):
+        if token:
+            good = hmac.compare_digest(sig, sign_video(token, game_id, expires))
+            if not good or expires < time.time():
+                raise HTTPException(403, "Video link expired or invalid. Reload the page.")
         g = db.get_game(conn, game_id)
         if not g or g["status"] != "ready" or not os.path.isfile(g["path"]):
             raise HTTPException(404, "Video not found")
         return FileResponse(g["path"], media_type="video/mp4")  # handles Range for seeking
 
-    @app.get("/")
-    def index():
-        return FileResponse(STATIC / "index.html")
-
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    # The page itself, for running everything from one address (on your computer).
+    # On GitHub Pages the same files are served by GitHub instead.
+    app.mount("/", StaticFiles(directory=STATIC, html=True), name="site")
     return app

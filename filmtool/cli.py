@@ -76,8 +76,12 @@ def cmd_show(args):
 
 def cmd_serve(args):
     import uvicorn
-    from .server import create_app
-    print(f"Open http://{args.host}:{args.port}")
+    from .server import create_app, settings
+    local = args.host in ("127.0.0.1", "localhost", "::1")
+    if not local and not settings()["token"] and not args.no_auth:
+        sys.exit("Refusing to serve on a public address without an access token. "
+                 "Set FILMTOOL_TOKEN (or pass --no-auth if you really mean it).")
+    print(f"Open http://{'127.0.0.1' if args.host == '0.0.0.0' else args.host}:{args.port}")
     uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
 
 
@@ -106,7 +110,8 @@ def main(argv=None):
 
     a = sub.add_parser("serve", help="run the upload website")
     a.add_argument("--host", default="127.0.0.1")
-    a.add_argument("--port", type=int, default=8000)
+    a.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
+    a.add_argument("--no-auth", action="store_true", help="allow a public address without FILMTOOL_TOKEN")
     a.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)

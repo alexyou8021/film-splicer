@@ -4,11 +4,31 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>filmtool</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><strong>filmtool</strong><span class="muted">Ultimate game film</span></header>
+<header>
+  <strong>filmtool</strong><span class="muted">Ultimate game film</span>
+  <span id="conn" class="conn muted" aria-live="polite"></span>
+  <button id="settingsBtn" aria-expanded="false" aria-controls="settings">Server settings</button>
+</header>
 <main>
+  <section id="settings" class="card" hidden>
+    <h2>Server settings</h2>
+    <p class="muted small">Saved in this browser only. Ask whoever runs the server for the access token.</p>
+    <div class="row">
+      <label class="grow">Server URL
+        <input id="apiBaseInput" placeholder="https://your-server.onrender.com" inputmode="url" autocomplete="url">
+      </label>
+      <label class="grow">Access token
+        <input id="tokenInput" type="password" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <button id="saveSettings" class="primary">Save and connect</button>
+      <button id="clearSettings">Use default</button>
+    </div>
+  </section>
   <section class="card">
     <h1>Add a game</h1>
     <p class="muted">Add one video, or several files from the same game (a camera that splits long recordings, or two halves). They're merged into one video.</p>
@@ -62,6 +82,7 @@
     <p id="noGames" class="muted" hidden>No games yet.</p>
   </section>
 </main>
-<script src="/static/app.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

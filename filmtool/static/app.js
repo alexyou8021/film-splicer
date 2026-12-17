@@ -6,6 +6,15 @@ let busy = false;
 let currentXhr = null;
 let cancelled = false;
 
+// ---------- server connection ----------
+const defaults = window.FILMTOOL_CONFIG || { apiBase: "" };
+function apiBase() {
+  return (localStorage.getItem("filmtool.apiBase") ?? defaults.apiBase ?? "").replace(/\/+$/, "");
+}
+function token() { return localStorage.getItem("filmtool.token") || ""; }
+function authHeaders() { return token() ? { Authorization: "Bearer " + token() } : {}; }
+function url(path) { return apiBase() + path; }
+
 // ---------- helpers ----------
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -24,9 +33,19 @@ function mins(sec) {
   const s = Math.round(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(r).padStart(2, "0");
 }
-async function api(method, url, body) {
-  const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+async function api(method, path, body) {
+  let r;
+  try {
+    r = await fetch(url(path), {
+      method,
+      headers: { ...authHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    throw new Error(`Can't reach the server${apiBase() ? " at " + apiBase() : ""}. Check Server settings.`);
+  }
   const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { openSettings(); throw new Error("The server needs a valid access token. Enter it in Server settings."); }
   if (!r.ok) throw new Error(data.detail || r.statusText);
   return data;
 }
@@ -77,7 +96,8 @@ function putFile(index, file, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     currentXhr = xhr;
-    xhr.open("PUT", `/api/uploads/${uploadId}/files/${index}?name=${encodeURIComponent(file.name)}`);
+    xhr.open("PUT", url(`/api/uploads/${uploadId}/files/${index}?name=${encodeURIComponent(file.name)}`));
+    for (const [k, v] of Object.entries(authHeaders())) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => onProgress(e.loaded);
     xhr.onload = () => (xhr.status < 300 ? resolve() : reject(new Error(JSON.parse(xhr.responseText || "{}").detail || "Upload failed")));
     xhr.onerror = () => reject(new Error("Network error while uploading " + file.name));
@@ -148,7 +168,8 @@ function finished(r) {
     parts.push(el("div", {}, `Files were put in this order (${r.order_reason}):`),
       el("ol", {}, ...r.files.map((f) => el("li", {}, `${f.name} (${mins(f.duration)}${f.recorded ? ", recorded " + new Date(f.recorded).toLocaleString() : ""})`))));
   }
-  parts.push(el("div", {}, el("button", { onclick: () => play(r.game_id, $("gameName").value || "Game " + r.game_id) }, "Watch")));
+  const title = $("gameName").value || $("gameName").placeholder || "Game " + r.game_id;
+  parts.push(el("div", {}, el("button", { onclick: () => play(r.video_url, title) }, "Watch")));
   notice("ok", "Game added", ...parts);
   if (r.warnings.length) {
     $("result").append(el("div", { class: "notice warn" }, el("b", {}, "Worth checking"),
@@ -196,17 +217,62 @@ async function loadGames() {
     el("td", {}, g.duration ? mins(g.duration) : "–"),
     el("td", {}, g.size ? mb(g.size) : "–"),
     el("td", {}, new Date(g.created.replace(" ", "T") + "Z").toLocaleDateString()),
-    el("td", {}, g.status === "ready"
-      ? el("button", { onclick: () => play(g.id, g.name) }, "Watch")
+    el("td", {}, g.status === "ready" && g.video_url
+      ? el("button", { onclick: () => play(g.video_url, g.name) }, "Watch")
       : el("span", { class: "muted" }, g.status)))));
 }
-function play(id, name) {
+function play(videoUrl, name) {
   $("player").hidden = false;
   $("playerTitle").textContent = name;
-  $("video").src = `/api/games/${id}/video`;
+  $("video").src = url(videoUrl);
   $("player").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 $("closePlayer").addEventListener("click", () => { $("video").pause(); $("video").removeAttribute("src"); $("player").hidden = true; });
 
+// ---------- settings ----------
+function openSettings() {
+  $("settings").hidden = false;
+  $("settingsBtn").setAttribute("aria-expanded", "true");
+  $("apiBaseInput").value = apiBase();
+  $("tokenInput").value = token();
+}
+$("settingsBtn").addEventListener("click", () => {
+  if ($("settings").hidden) openSettings();
+  else { $("settings").hidden = true; $("settingsBtn").setAttribute("aria-expanded", "false"); }
+});
+$("saveSettings").addEventListener("click", () => {
+  localStorage.setItem("filmtool.apiBase", $("apiBaseInput").value.trim());
+  localStorage.setItem("filmtool.token", $("tokenInput").value.trim());
+  connect();
+});
+$("clearSettings").addEventListener("click", () => {
+  localStorage.removeItem("filmtool.apiBase");
+  localStorage.removeItem("filmtool.token");
+  openSettings();
+  connect();
+});
+
+async function connect() {
+  const where = apiBase() || location.origin;
+  $("conn").textContent = "Connecting…";
+  try {
+    const h = await fetch(url("/api/health")).then((r) => r.json());
+    if (h.auth_required && !token()) {
+      $("conn").textContent = "Needs access token";
+      openSettings();
+      return;
+    }
+    await loadGames();
+    $("conn").textContent = "Connected to " + where.replace(/^https?:\/\//, "");
+    $("settings").hidden = true;
+    $("settingsBtn").setAttribute("aria-expanded", "false");
+  } catch (e) {
+    $("conn").textContent = "Not connected";
+    notice("err", "Can't load games", el("div", {}, e.message.startsWith("Can't") || e.message.includes("token") ? e.message
+      : `Can't reach the server at ${where}. Check Server settings.`));
+    openSettings();
+  }
+}
+
 renderFiles();
-loadGames();
+connect();

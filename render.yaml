@@ -1,0 +1,18 @@
+# Render blueprint: New > Blueprint in the Render dashboard, pick this repo.
+# A persistent disk needs a paid instance type; without one, every deploy or
+# restart wipes the videos and database.
+services:
+  - type: web
+    name: film-splicer
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: film-data
+      mountPath: /data
+      sizeGB: 20
+    envVars:
+      - key: FILMTOOL_TOKEN
+        generateValue: true
+      - key: FILMTOOL_CORS_ORIGINS
+        value: https://alexyou8021.github.io
