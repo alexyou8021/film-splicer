@@ -89,6 +89,8 @@ def probe(path: str) -> dict:
         "pix_fmt": video.get("pix_fmt"),
         "has_audio": audio is not None,
         "audio_codec": audio.get("codec_name") if audio else None,
+        "audio_rate": int(audio.get("sample_rate") or 0) if audio else None,
+        "audio_channels": int(audio.get("channels") or 0) if audio else None,
         "format_name": fmt.get("format_name", ""),
         "size": int(fmt.get("size") or os.path.getsize(path)),
         "creation_time": _creation_time(fmt, video),

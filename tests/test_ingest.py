@@ -187,3 +187,35 @@ def test_cli_add_prints_order(env, capsys):
     assert out.index("half1.mp4") < out.index("half2.mp4")
     with pytest.raises(SystemExit, match="already added"):
         main(["add", b, a])
+
+
+def test_portrait_and_landscape_chunks_are_joined(env):
+    tmp, conn = env
+    a = make(tmp / "p1.mp4", color="red", size="320x180", dur=4)
+    b = make(tmp / "p2.mp4", color="blue", size="180x320", dur=2)   # phone turned upright
+    r = ingest(conn, [a, b], order="given")
+    assert r.method == "transcode"
+    assert (r.meta["display_width"], r.meta["display_height"]) == (320, 180)
+    assert abs(r.meta["duration"] - 6) < 0.4
+    out = str(db.videos_dir() / f"{r.game_id}.mp4")
+    assert dominant(frame_color(out, 1)) == "r" and dominant(frame_color(out, 5)) == "b"
+
+
+def test_different_frame_rates_are_not_copied(env):
+    tmp, conn = env
+    a = make(tmp / "p1.mp4", size="160x90")
+    b = make(tmp / "p2.mp4", size="160x90", extra=("-r", "30"))
+    r = ingest(conn, [a, b], order="given")
+    assert r.method == "transcode"
+
+
+def test_different_audio_rates_are_not_copied(env):
+    tmp, conn = env
+    a = make(tmp / "p1.mp4", size="160x90", extra=("-ar", "48000"))
+    b = make(tmp / "p2.mp4", size="160x90", extra=("-ar", "44100"))
+    r = ingest(conn, [a, b], order="given")
+    assert r.method == "transcode" and r.meta["has_audio"]
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                          "stream=duration", "-of", "csv=p=0", str(db.videos_dir() / f"{r.game_id}.mp4")],
+                         capture_output=True, text=True).stdout
+    assert abs(float(out) - 6) < 0.3

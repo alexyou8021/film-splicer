@@ -149,8 +149,18 @@ def check_warnings(metas: list[dict]) -> list[str]:
 
 
 def _same_stream_params(metas: list[dict]) -> bool:
-    keys = ("width", "height", "rotation", "video_codec", "pix_fmt", "has_audio", "audio_codec")
-    return len({tuple(m[k] for k in keys) for m in metas}) == 1
+    """Can these chunks be joined without re-encoding?
+
+    Joining copies the streams as they are, so everything a player relies on
+    must match: frame size, frame rate (phones switch to 60 fps or slow motion),
+    and the audio sample rate and channels (44.1 vs 48 kHz plays at the wrong speed).
+    """
+    keys = ("width", "height", "rotation", "video_codec", "pix_fmt", "has_audio", "audio_codec",
+            "audio_rate", "audio_channels")
+    if len({tuple(m.get(k) for k in keys) for m in metas}) != 1:
+        return False
+    rates = [m["fps"] or 0 for m in metas]
+    return max(rates) - min(rates) < 0.5
 
 
 def _even(n: float) -> int:
@@ -186,13 +196,18 @@ def build_command(paths: list[str], metas: list[dict], out: str, max_height: int
         cmd = base + ["-f", "concat", "-safe", "0", "-i", "{listing}", "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]
         return cmd + tail, "concat", [], listing
 
-    # Chunks differ or need re-encoding: normalize each one and join with the concat filter.
-    height = _even(min(max_height, min(m["display_height"] for m in metas)))
-    fps = min(MAX_FPS, round(metas[0]["fps"] or 30))
+    # Chunks differ or need re-encoding: normalize each one and join with the concat filter,
+    # which needs every part to have the same frame size. The frame takes the shape of the
+    # longest chunk; others (a portrait phone clip, a 4:3 camera) are fitted inside it with bars.
+    main = max(metas, key=lambda m: m["duration"])
+    height = _even(min(max_height, main["display_height"]))
+    width = _even(height * main["display_width"] / main["display_height"])
+    fps = min(MAX_FPS, round(main["fps"] or 30))
     audio = all(m["has_audio"] for m in metas)
     parts, labels = [], []
     for i in range(len(paths)):
-        parts.append(f"[{i}:v:0]scale=-2:{height},setsar=1,fps={fps},format=yuv420p[v{i}]")
+        parts.append(f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                     f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}]")
         labels.append(f"[v{i}]")
         if audio:
             parts.append(f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a{i}]")
