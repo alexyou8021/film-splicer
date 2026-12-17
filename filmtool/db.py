@@ -80,11 +80,15 @@ def rows(cur) -> list[dict]:
     return [dict(r) for r in cur.fetchall()]
 
 
-def start_game(conn, name: str, source_paths: list[str], fingerprint: str) -> int:
-    """Insert a placeholder row while the video is being ingested."""
+def start_game(conn, name: str, sources: list[str], fingerprint: str) -> int:
+    """Insert a placeholder row while the video is being ingested.
+
+    sources describes the original files, in order: full paths for files added
+    from the command line, original filenames for browser uploads.
+    """
     cur = conn.execute(
         "INSERT INTO games (name, path, source_paths, fingerprint, status) VALUES (?, '', ?, ?, 'ingesting')",
-        (name, json.dumps([os.path.abspath(p) for p in source_paths]), fingerprint),
+        (name, json.dumps(sources), fingerprint),
     )
     conn.commit()
     return cur.lastrowid

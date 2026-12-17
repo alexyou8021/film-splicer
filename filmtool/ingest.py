@@ -31,10 +31,7 @@ class IngestError(Exception):
 class DuplicateError(IngestError):
     def __init__(self, game: dict):
         self.game = game
-        super().__init__(
-            f"This video was already added as game {game['id']} ({game['name']}). "
-            "Use --allow-duplicate to add it again."
-        )
+        super().__init__(f"This video was already added as game {game['id']} ({game['name']}).")
 
 
 @dataclass
@@ -47,6 +44,7 @@ class IngestResult:
     sources: list[dict] = field(default_factory=list)   # probe results, in final order
     paths: list[str] = field(default_factory=list)      # files, in final order
     order_reason: str = ""
+    source_names: list[str] = field(default_factory=list)  # what was recorded, in final order
 
 
 def fingerprint(paths: list[str]) -> str:
@@ -226,11 +224,13 @@ def _run_ffmpeg(cmd: list[str], total_seconds: float, progress: Optional[Callabl
 
 def ingest(conn, paths: list[str], name: Optional[str] = None, max_height: int = 1080,
            allow_duplicate: bool = False, crf: int = 23, preset: str = "veryfast",
-           order: str = "auto",
+           order: str = "auto", source_names: Optional[list[str]] = None,
            progress: Optional[Callable[[float], None]] = None) -> IngestResult:
     """Add a game from one video file, or several chunks of one recording.
 
     Chunks are put in order (see order_files) and joined into one video.
+    source_names, if given, is what to record for each input instead of its
+    full path (uploads use the original filenames).
     """
     if not paths:
         raise IngestError("No video files given")
@@ -246,9 +246,13 @@ def ingest(conn, paths: list[str], name: Optional[str] = None, max_height: int =
             raise IngestError(f"Video has no length: {p}")
         metas.append(m)
 
+    if source_names is not None and len(source_names) != len(paths):
+        raise IngestError("source_names must match paths")
+    labels = source_names if source_names is not None else [os.path.abspath(p) for p in paths]
     ordering, order_reason = order_files(paths, metas, order)
     paths = [paths[i] for i in ordering]
     metas = [metas[i] for i in ordering]
+    labels = [labels[i] for i in ordering]
 
     fp = fingerprint(paths)
     if not allow_duplicate:
@@ -257,7 +261,7 @@ def ingest(conn, paths: list[str], name: Optional[str] = None, max_height: int =
             raise DuplicateError(dup)
 
     warnings = check_warnings(metas) + timing_warnings(paths, metas)
-    game_id = db.start_game(conn, name or Path(paths[0]).stem, paths, fp)
+    game_id = db.start_game(conn, name or Path(labels[0]).stem, labels, fp)
     out = db.videos_dir() / f"{game_id}.mp4"
     tmp = out.with_name(f"{game_id}.part.mp4")
     try:
@@ -280,4 +284,4 @@ def ingest(conn, paths: list[str], name: Optional[str] = None, max_height: int =
             if f.exists():
                 f.unlink()
         raise
-    return IngestResult(game_id, method, reasons, warnings, meta, metas, paths, order_reason)
+    return IngestResult(game_id, method, reasons, warnings, meta, metas, paths, order_reason, labels)

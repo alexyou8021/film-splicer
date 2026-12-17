@@ -2,14 +2,14 @@
 
 Turn ultimate frisbee game film into points, tags, stats and clips.
 
-So far it has a command-line tool, a SQLite database for games, points and
-tagged events, and video ingestion. Point detection, the tagging web app, stats
+So far it has an upload website, a command-line tool, a SQLite database for
+games, points and tagged events, and video ingestion. Point detection, the tagging web app, stats
 and clip export come next. A working prototype of all of those is on
 the `full-starter` branch.
 
 ## Setup
 
-Requires Python 3.10+ and ffmpeg (for `ffprobe`).
+Requires Python 3.10+ and ffmpeg.
 
 ```bash
 python3 -m venv .venv
@@ -19,7 +19,24 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-## Usage
+## Upload website
+
+```bash
+.venv/bin/python -m filmtool serve
+```
+
+Open http://127.0.0.1:8000, drop in one or more video files for a game, name it
+and press **Upload and process**. The page shows upload and processing progress,
+the order the files were merged in, any warnings, and your games, which you can
+watch in the browser.
+
+Uploads stream to `data/uploads/<upload id>/` and are deleted once the game is
+merged. If processing fails (a duplicate, say), the upload is kept so you can
+retry without uploading again; leftover uploads are cleared after a day. The
+site runs on your computer and has no login, so don't expose it to the internet
+as is.
+
+## Command line
 
 ```bash
 .venv/bin/python -m filmtool init
@@ -46,6 +63,7 @@ halves) are joined into one game:
 | `add VIDEO... [--name] [--order] [--max-height] [--allow-duplicate]` | Add a game from one video, or several chunks of one recording |
 | `list` | List games |
 | `show GAME` | Show one game with its point and tag counts |
+| `serve [--host] [--port]` | Run the upload website |
 
 The database is `./data/film.db`, or `$FILMTOOL_DATA/film.db` if that variable is set.
 
@@ -113,5 +131,7 @@ filmtool/
   db.py      SQLite schema, queries and upgrades for older databases
   ingest.py  validation, chunk ordering, duplicate check, joining and normalizing
   video.py   video metadata via ffprobe
+  server.py  upload website API (FastAPI)
+  static/    upload page
 tests/
 ```

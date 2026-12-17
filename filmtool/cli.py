@@ -7,7 +7,7 @@ import os
 import sys
 
 from . import db
-from .ingest import IngestError, ingest
+from .ingest import DuplicateError, IngestError, ingest
 
 
 def cmd_init(args):
@@ -26,6 +26,9 @@ def cmd_add(args):
         r = ingest(conn, args.videos, name=args.name, max_height=args.max_height,
                    allow_duplicate=args.allow_duplicate, crf=args.crf, preset=args.preset,
                    order=args.order, progress=_progress)
+    except DuplicateError as e:
+        print(file=sys.stderr)
+        sys.exit(f"Error: {e} Use --allow-duplicate to add it again.")
     except IngestError as e:
         print(file=sys.stderr)
         sys.exit(f"Error: {e}")
@@ -71,6 +74,13 @@ def cmd_show(args):
     print(f"  points: {len(db.get_points(conn, g['id']))}  tags: {len(db.get_events(conn, g['id']))}")
 
 
+def cmd_serve(args):
+    import uvicorn
+    from .server import create_app
+    print(f"Open http://{args.host}:{args.port}")
+    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="filmtool", description="Ultimate game film: points, tags, stats, clips")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -93,6 +103,11 @@ def main(argv=None):
     a = sub.add_parser("show", help="show one game")
     a.add_argument("game", type=int)
     a.set_defaults(func=cmd_show)
+
+    a = sub.add_parser("serve", help="run the upload website")
+    a.add_argument("--host", default="127.0.0.1")
+    a.add_argument("--port", type=int, default=8000)
+    a.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)
     args.func(args)

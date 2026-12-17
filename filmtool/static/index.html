@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>filmtool</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header><strong>filmtool</strong><span class="muted">Ultimate game film</span></header>
+<main>
+  <section class="card">
+    <h1>Add a game</h1>
+    <p class="muted">Add one video, or several files from the same game (a camera that splits long recordings, or two halves). They're merged into one video.</p>
+
+    <label id="drop" class="drop" for="fileInput">
+      <input id="fileInput" type="file" accept="video/*,.mp4,.mov,.m4v,.avi,.mkv,.mts" multiple>
+      <span><b>Drop video files here</b> or click to choose</span>
+    </label>
+
+    <ol id="fileList" class="files"></ol>
+
+    <div class="row">
+      <label class="grow">Game name
+        <input id="gameName" placeholder="e.g. vs. Rival, Regionals round 2" maxlength="200">
+      </label>
+      <label>File order
+        <select id="order">
+          <option value="auto">Automatic (recording time, else filename)</option>
+          <option value="name">By filename</option>
+          <option value="given">As listed above</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="row">
+      <button id="addBtn" class="primary" disabled>Upload and process</button>
+      <button id="cancelBtn" hidden>Cancel</button>
+    </div>
+
+    <div id="progressBox" hidden>
+      <div class="stage" id="stage"></div>
+      <div class="bar" role="progressbar" aria-labelledby="stage" aria-valuemin="0" aria-valuemax="100">
+        <div id="barFill"></div>
+      </div>
+      <div class="muted small" id="progressDetail"></div>
+    </div>
+
+    <div id="result" aria-live="polite"></div>
+  </section>
+
+  <section class="card">
+    <h2>Your games</h2>
+    <div id="player" hidden>
+      <div class="player-head"><b id="playerTitle"></b><button id="closePlayer">Close</button></div>
+      <video id="video" controls preload="metadata"></video>
+    </div>
+    <table id="games">
+      <thead><tr><th>#</th><th>Name</th><th>Length</th><th>Size</th><th>Added</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="noGames" class="muted" hidden>No games yet.</p>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
