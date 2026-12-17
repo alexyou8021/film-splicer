@@ -2,10 +2,10 @@
 
 Turn ultimate frisbee game film into points, tags, stats and clips.
 
-So far it has an upload website, a command-line tool, a SQLite database for
-games, points and tagged events, and video ingestion. Point detection, the tagging web app, stats
-and clip export come next. A working prototype of all of those is on
-the `full-starter` branch.
+So far it has an upload website, a command-line tool, a SQLite database, video
+ingestion, and analysis that finds points and suggests pulls, turnovers, goals
+and who scored, for you to accept or dismiss. Tagging by hand, stats and clip
+export come next.
 
 ## Setup
 
