@@ -19,7 +19,7 @@ def test_add_list_show(tmp_path, monkeypatch, capsys):
     main(["list"])
     main(["show", "1"])
     out = capsys.readouterr().out
-    assert "Added game 1" in out and "Scrimmage" in out and "points: 0" in out
+    assert "Added game 1" in out and "Scrimmage" in out and "points: 0" in out and "remux" in out
 
     conn = db.connect(tmp_path / "data" / "film.db")
     g = db.get_game(conn, 1)

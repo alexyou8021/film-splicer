@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
-from pathlib import Path
 
 from . import db
-from .video import probe
+from .ingest import IngestError, ingest
 
 
 def cmd_init(args):
@@ -14,12 +15,37 @@ def cmd_init(args):
     print(f"Database ready at {db.data_dir() / 'film.db'}")
 
 
+def _progress(frac: float) -> None:
+    print(f"\r  processing... {frac * 100:5.1f}%", end="", file=sys.stderr, flush=True)
+
+
 def cmd_add(args):
     conn = db.connect()
-    meta = probe(args.video)
-    gid = db.add_game(conn, args.name or Path(args.video).stem, args.video, meta)
-    print(f"Added game {gid}: {meta['duration'] / 60:.1f} min, "
-          f"{meta['width']}x{meta['height']} @ {meta['fps']:.1f} fps")
+    print(f"Adding {len(args.videos)} file{'s' if len(args.videos) > 1 else ''}...", file=sys.stderr)
+    try:
+        r = ingest(conn, args.videos, name=args.name, max_height=args.max_height,
+                   allow_duplicate=args.allow_duplicate, crf=args.crf, preset=args.preset,
+                   order=args.order, progress=_progress)
+    except IngestError as e:
+        print(file=sys.stderr)
+        sys.exit(f"Error: {e}")
+    print(file=sys.stderr)
+    how = {
+        "remux": "rewrapped without re-encoding",
+        "concat": f"joined {len(args.videos)} files without re-encoding",
+        "transcode": "re-encoded to H.264 (" + "; ".join(r.reasons) + ")",
+    }[r.method]
+    m = r.meta
+    print(f"Added game {r.game_id}: {m['duration'] / 60:.1f} min, "
+          f"{m['display_width']}x{m['display_height']} @ {m['fps']:.1f} fps, "
+          f"{m['size'] / 1e6:.0f} MB, {how}")
+    if len(r.paths) > 1:
+        print(f"  Order ({r.order_reason}):")
+        for i, (p, m) in enumerate(zip(r.paths, r.sources), 1):
+            when = m["creation_time"].strftime("%Y-%m-%d %H:%M:%S UTC") if m["creation_time"] else "no recording time"
+            print(f"    {i}. {os.path.basename(p)}  {m['duration'] / 60:.1f} min  ({when})")
+    for w in r.warnings:
+        print(f"  Warning: {w}")
 
 
 def cmd_list(args):
@@ -28,7 +54,8 @@ def cmd_list(args):
         print("No games yet. Add one with: python -m filmtool add game.mp4")
         return
     for g in games:
-        print(f"{g['id']:>3}  {g['name']}  ({(g['duration'] or 0) / 60:.1f} min)  {g['path']}")
+        status = "" if g["status"] == "ready" else f"  [{g['status']}]"
+        print(f"{g['id']:>3}  {g['name']}  ({(g['duration'] or 0) / 60:.1f} min){status}  {g['path']}")
 
 
 def cmd_show(args):
@@ -36,7 +63,11 @@ def cmd_show(args):
     g = db.get_game(conn, args.game)
     if not g:
         sys.exit(f"No game with id {args.game}")
-    print(f"{g['name']} ({g['duration'] / 60:.1f} min)  {g['path']}")
+    print(f"{g['name']} ({(g['duration'] or 0) / 60:.1f} min, {g['width']}x{g['height']}, "
+          f"{g['ingest_method'] or 'added'})  {g['path']}")
+    if g["source_paths"]:
+        for src in json.loads(g["source_paths"]):
+            print(f"  source: {src}")
     print(f"  points: {len(db.get_points(conn, g['id']))}  tags: {len(db.get_events(conn, g['id']))}")
 
 
@@ -46,9 +77,15 @@ def main(argv=None):
 
     sub.add_parser("init", help="create the database").set_defaults(func=cmd_init)
 
-    a = sub.add_parser("add", help="register a game video")
-    a.add_argument("video")
+    a = sub.add_parser("add", help="add a game from a video, or several chunks of one recording in order")
+    a.add_argument("videos", nargs="+", metavar="VIDEO")
     a.add_argument("--name")
+    a.add_argument("--max-height", type=int, default=1080, help="re-encode anything taller (default 1080)")
+    a.add_argument("--order", choices=["auto", "time", "name", "given"], default="auto",
+                   help="chunk order: auto (recording time, else filename), time, name, or given (as listed)")
+    a.add_argument("--allow-duplicate", action="store_true", help="add even if this video was added before")
+    a.add_argument("--crf", type=int, default=23, help="H.264 quality when re-encoding, lower is better (default 23)")
+    a.add_argument("--preset", default="veryfast", help="x264 speed preset when re-encoding (default veryfast)")
     a.set_defaults(func=cmd_add)
 
     sub.add_parser("list", help="list games").set_defaults(func=cmd_list)

@@ -1,6 +1,7 @@
 """SQLite storage for games, points and tagged events."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from pathlib import Path
@@ -38,6 +39,18 @@ CREATE INDEX IF NOT EXISTS idx_events_game ON events(game_id, t);
 
 EVENT_TYPES = ("goal", "throwaway", "drop", "stall", "block")
 
+# Columns added after the first schema; connect() adds any that are missing,
+# so databases created by older versions keep working.
+GAME_COLUMNS = {
+    "source_paths": "TEXT",          # JSON list of the original files, in order
+    "fingerprint": "TEXT",           # duplicate detection, see ingest.fingerprint
+    "size": "INTEGER",               # bytes, managed copy
+    "video_codec": "TEXT",
+    "audio_codec": "TEXT",
+    "ingest_method": "TEXT",         # remux, transcode, concat
+    "status": "TEXT DEFAULT 'ready'",  # ingesting, ready
+}
+
 
 def data_dir() -> Path:
     d = Path(os.environ.get("FILMTOOL_DATA", "data"))
@@ -50,20 +63,58 @@ def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(games)")}
+    for col, decl in GAME_COLUMNS.items():
+        if col not in have:
+            conn.execute(f"ALTER TABLE games ADD COLUMN {col} {decl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_games_fingerprint ON games(fingerprint)")
+    conn.commit()
 
 
 def rows(cur) -> list[dict]:
     return [dict(r) for r in cur.fetchall()]
 
 
-def add_game(conn, name: str, path: str, meta: dict) -> int:
+def start_game(conn, name: str, source_paths: list[str], fingerprint: str) -> int:
+    """Insert a placeholder row while the video is being ingested."""
     cur = conn.execute(
-        "INSERT INTO games (name, path, duration, fps, width, height) VALUES (?,?,?,?,?,?)",
-        (name, os.path.abspath(path), meta["duration"], meta["fps"], meta["width"], meta["height"]),
+        "INSERT INTO games (name, path, source_paths, fingerprint, status) VALUES (?, '', ?, ?, 'ingesting')",
+        (name, json.dumps([os.path.abspath(p) for p in source_paths]), fingerprint),
     )
     conn.commit()
     return cur.lastrowid
+
+
+def finish_game(conn, game_id: int, path: str, meta: dict, method: str) -> None:
+    conn.execute(
+        """UPDATE games SET path=?, duration=?, fps=?, width=?, height=?, size=?,
+           video_codec=?, audio_codec=?, ingest_method=?, status='ready' WHERE id=?""",
+        (os.path.abspath(path), meta["duration"], meta["fps"], meta["display_width"],
+         meta["display_height"], meta["size"], meta["video_codec"], meta["audio_codec"],
+         method, game_id),
+    )
+    conn.commit()
+
+
+def delete_game(conn, game_id: int) -> None:
+    conn.execute("DELETE FROM games WHERE id=?", (game_id,))
+    conn.commit()
+
+
+def find_by_fingerprint(conn, fingerprint: str) -> dict | None:
+    r = conn.execute("SELECT * FROM games WHERE fingerprint=? AND status='ready'", (fingerprint,)).fetchone()
+    return dict(r) if r else None
+
+
+def videos_dir() -> Path:
+    d = data_dir() / "videos"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def get_game(conn, game_id: int) -> dict | None:
