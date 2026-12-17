@@ -19,6 +19,10 @@ class Detection:
     smoothed: np.ndarray
 
 
+BURST = 10      # s (after smoothing): a lone burst shorter than this at a point's edge isn't play
+BURST_GAP = 6   # s: ...if a lull at least this long separates it from the rest
+
+
 def detect_points(
     score,
     sensitivity: float = 0.5,
@@ -41,7 +45,12 @@ def detect_points(
     3. Lulls of `min_gap` seconds or less stay inside the point (fouls,
        discussions), unless a split time falls in them. `splits` are times
        known to separate points: a cut, or the boundary between uploaded files.
-    4. Points shorter than `min_point` seconds are dropped.
+    4. A short burst (under 10 s) at the very start or end of a point, cut off
+       from the rest by a clear lull (6 s or more), is dropped: it's the camera
+       being moved or people walking on before the lineup, not play. Bursts that
+       touch the start or end of the video, or a split, are kept.
+       Points shorter than `min_point` seconds are dropped, except ones cut off
+       by the start or end of the video, which need only 5 s.
     5. Edges are refined on a lightly smoothed signal: the start moves back to
        where the rise begins (the pull), the end to where activity settles.
     """
@@ -93,20 +102,32 @@ def detect_points(
                 a = t
         split_up.append([a, b])
     # merge short lulls unless a split lies between
-    merged: list[list[int]] = []
+    groups: list[list[list[int]]] = []
     for seg in split_up:
-        if merged and seg[0] - merged[-1][1] <= min_gap and not any(
-                merged[-1][1] - 1 <= t <= seg[0] + 1 for t in split_secs):
-            merged[-1][1] = seg[1]
+        if groups and seg[0] - groups[-1][-1][1] <= min_gap and not any(
+                groups[-1][-1][1] - 1 <= t <= seg[0] + 1 for t in split_secs):
+            groups[-1].append(seg)
         else:
-            merged.append(seg)
+            groups.append([seg])
+    edges = {0, n, *split_secs}
+    merged: list[list[int]] = []
+    for g in groups:
+        while (len(g) > 1 and g[0][1] - g[0][0] < BURST and g[1][0] - g[0][1] >= BURST_GAP
+               and not any(abs(g[0][0] - e) <= 1 for e in edges)):
+            g = g[1:]
+        while (len(g) > 1 and g[-1][1] - g[-1][0] < BURST and g[-1][0] - g[-2][1] >= BURST_GAP
+               and not any(abs(g[-1][1] - e) <= 1 for e in edges)):
+            g = g[:-1]
+        merged.append([g[0][0], g[-1][1]])
 
     # refine edges on a lightly smoothed signal
     fine = _smooth(x, 2)
     settle = quiet + span * 0.2
     out = []
     for a, b in merged:
-        if b - a < min_point:
+        at_start, at_end = a <= 1, b >= n - 1   # cut off by the video's edges
+        need = min(min_point, 5) if (at_start or at_end) else min_point
+        if b - a < need:
             continue
         lo_lim = max([0] + [t for t in split_secs if t <= a])
         hi_lim = min([n] + [t for t in split_secs if t >= b])
@@ -117,7 +138,11 @@ def detect_points(
         # within the current edge region, put boundaries where the steepest change is
         a = _steepest(fine, max(lo_lim, a - 3), min(n - 1, a + 6), rising=True)
         b = _steepest(fine, max(0, b - 6), min(hi_lim, b + 3), rising=False)
-        if b - a >= min_point:
+        if at_start:
+            a = 0       # play was already going when the video starts
+        if at_end:
+            b = n       # ...or still going when it ends
+        if b - a >= need:
             out.append((a, b))
     return Detection(out, quiet, active, enter, exit_, xs)
 
