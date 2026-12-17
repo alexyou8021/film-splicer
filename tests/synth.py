@@ -4,9 +4,15 @@ The field wraps around, so the camera can follow play in one direction as
 long as the script says. Each phase moves the "center of play" (and so the
 camera, which follows it) left (-1) or right (+1):
 
-  ("lull", seconds)            players walk to the line, camera still
+  ("lull", seconds)            between points: players mill around, a couple
+                               throw the disc, the camera drifts a little
+  ("lineup", seconds)          players stand on their lines, camera still
   ("pull", direction, seconds) fast pan as the pull flies
   ("attack", direction, seconds)  offense working the disc one way
+  ("stop", seconds)            stoppage inside a point (foul, injury): players
+                               stand or walk, camera still
+
+A point runs from its "pull" to the next "lull".
 """
 import subprocess
 
@@ -17,7 +23,8 @@ W, H = 6000, 420          # world (wraps horizontally)
 VIEW = 960                # world pixels in view
 OUT_W, OUT_H = 400, 176
 FPS = 10
-SPEED = {"lull": 0, "pull": 320, "attack": 110}
+SPEED = {"lull": 0, "lineup": 0, "stop": 0, "pull": 320, "attack": 110}
+PLAYER_SPEED = {"lull": 55, "lineup": 6, "stop": 12, "pull": 260, "attack": 260}
 
 
 def make_field(rng):
@@ -51,13 +58,14 @@ def render(script, out_path, seed=0):
                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
                            str(out_path)], stdin=subprocess.PIPE)
     truth, cur, t = [], None, 0.0
+    drift = 0.0
     for phase in script:
         kind = phase[0]
-        direction = phase[1] if kind != "lull" else 0
+        direction = phase[1] if kind in ("pull", "attack") else 0
         dur = phase[-1]
         if kind == "pull":
             cur = {"start": t, "turnovers": [], "dirs": []}
-        elif kind == "lull" and cur:
+        elif kind in ("lull", "lineup") and cur:
             cur["end"] = t
             opening, final = cur["dirs"][0], cur["dirs"][-1]
             cur["outcome"] = "hold" if opening == final else "break"
@@ -67,14 +75,30 @@ def render(script, out_path, seed=0):
             if cur["dirs"] and cur["dirs"][-1] != direction:
                 cur["turnovers"].append(t)
             cur["dirs"].append(direction)
+        if kind == "lineup":  # two lines, one per team
+            offsets[:, 0] = np.where(team == 0, -300, 300)
+            offsets[:, 1] = np.tile(np.linspace(60, H - 60, 7), 2)
         for f in range(int(dur * FPS)):
             dt = 1 / FPS
-            center += direction * SPEED[kind] * dt
-            if kind != "lull" and f % 15 == 0:  # cuts and clears
+            if kind == "lull":
+                # camera operator drifts a little; players wander; two throw around
+                if f % 40 == 0:
+                    drift = rng.uniform(-18, 18)
+                center += drift * dt
+                if f % 30 == 0:
+                    offsets[:, 0] = rng.uniform(-300, 300, 14)
+                    offsets[:, 1] = rng.uniform(40, H - 40, 14)
+                if f % 12 == 0:
+                    offsets[:2, 0] = rng.uniform(-200, 200, 2)
+            else:
+                center += direction * SPEED[kind] * dt
+            if kind in ("pull", "attack") and f % 15 == 0:  # cuts and clears
                 offsets[:, 0] = rng.uniform(-260, 260, 14)
                 offsets[:, 1] = rng.uniform(40, H - 40, 14)
             target = np.column_stack([center + offsets[:, 0], offsets[:, 1]])
-            speed = 25 if kind == "lull" else 260
+            speed = np.full((14, 1), PLAYER_SPEED[kind], float)
+            if kind == "lull":
+                speed[:2] = 140  # the two throwing
             d = target - pos
             dist = np.linalg.norm(d, axis=1, keepdims=True) + 1e-6
             pos += d / dist * np.minimum(dist, speed * dt)
@@ -105,4 +129,19 @@ SCRIPT = [
     ("lull", 30),
     ("pull", +1, 4), ("attack", -1, 20),
     ("lull", 20),
+]
+
+
+# More like a real game: milling between points, lineups before pulls, a
+# 20 second foul stoppage inside point 2, and one short gap (point 3 to 4).
+REALISTIC = [
+    ("lull", 30), ("lineup", 8),
+    ("pull", +1, 4), ("attack", -1, 25), ("attack", +1, 15),
+    ("lull", 50), ("lineup", 8),
+    ("pull", -1, 4), ("attack", +1, 20), ("stop", 20), ("attack", +1, 15),
+    ("lull", 60), ("lineup", 6),
+    ("pull", +1, 4), ("attack", -1, 30),
+    ("lull", 25), ("lineup", 5),
+    ("pull", -1, 4), ("attack", +1, 18), ("attack", -1, 12),
+    ("lull", 40),
 ]

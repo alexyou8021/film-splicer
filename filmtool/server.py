@@ -27,7 +27,8 @@ from pydantic import BaseModel, Field
 import json
 
 from . import db
-from .analyze import analyze_game, load_activity
+from .analyze import activity_at, analyze_game, load_activity, redetect
+from .points import evaluate
 from .ingest import DuplicateError, IngestError, ingest
 from .suggest import resolve_teams
 
@@ -96,8 +97,21 @@ def clear_stale_uploads(max_age: float = STALE_UPLOAD_SECONDS) -> None:
             shutil.rmtree(d, ignore_errors=True)
 
 
-class LineIn(BaseModel):
+class PointPatch(BaseModel):
     line: Optional[Literal["O", "D", ""]] = None
+    start: Optional[float] = Field(None, ge=0)
+    end: Optional[float] = Field(None, ge=0)
+
+
+class PointIn(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+
+
+class DetectIn(BaseModel):
+    sensitivity: Optional[float] = Field(None, ge=0, le=1)
+    min_gap: Optional[int] = Field(None, ge=0, le=600)
+    min_point: Optional[int] = Field(None, ge=1, le=600)
 
 
 class AcceptIn(BaseModel):
@@ -350,7 +364,73 @@ def create_app() -> FastAPI:
     def activity(game_id: int):
         game_or_404(game_id)
         a = load_activity(game_id) or {}
-        return {k: a.get(k, []) for k in ("motion", "pan", "pan_x")}
+        keys = ("score", "smoothed", "motion", "pan", "pan_x", "area_1", "area_2", "area_4", "area_8", "splits")
+        out = {k: a.get(k, []) for k in keys}
+        out.update(levels=a.get("levels", {}), weights=a.get("weights", {}), settings=a.get("settings", {}))
+        return out
+
+    @app.get("/api/games/{game_id}/activity/at")
+    def activity_point(game_id: int, t: float, to: Optional[float] = None):
+        """How much activity there was at second t (or on average from t to `to`)."""
+        game_or_404(game_id)
+        a = load_activity(game_id)
+        if not a or "smoothed" not in a:
+            raise HTTPException(409, "This game hasn't been analyzed yet")
+        return activity_at(a, t, to)
+
+    @app.post("/api/games/{game_id}/detect")
+    def detect(game_id: int, body: DetectIn):
+        """Find points again with new settings, from the saved motion data (fast)."""
+        game_or_404(game_id)
+        if jobs.active_for(game_id=game_id):
+            raise HTTPException(409, "This game is being analyzed")
+        try:
+            return redetect(conn, game_id, **body.model_dump())
+        except LookupError as e:
+            raise HTTPException(409, str(e))
+
+    @app.get("/api/games/{game_id}/accuracy")
+    def accuracy(game_id: int):
+        """Detected points (as first found) compared with the points now, after corrections."""
+        game_or_404(game_id)
+        a = load_activity(game_id) or {}
+        auto = [tuple(p) for p in a.get("auto_points", [])]
+        current = db.get_points(conn, game_id)
+        corrected = sum(1 for p in current if p["source"] == "manual")
+        r = evaluate(auto, [(p["start"], p["end"]) for p in current], tol=15)
+        r["corrected"] = corrected
+        return r
+
+    @app.post("/api/games/{game_id}/points")
+    def add_point(game_id: int, body: PointIn):
+        game_or_404(game_id)
+        if body.end <= body.start:
+            raise HTTPException(400, "A point must end after it starts")
+        cur = conn.execute("INSERT INTO points (game_id, start, end, source) VALUES (?,?,?, 'manual')",
+                           (game_id, body.start, body.end))
+        conn.commit()
+        return {"id": cur.lastrowid}
+
+    @app.delete("/api/points/{point_id}")
+    def delete_point(point_id: int):
+        conn.execute("DELETE FROM points WHERE id=?", (point_id,))
+        conn.commit()
+        return {"ok": True}
+
+    @app.post("/api/points/{point_id}/merge-next")
+    def merge_next(point_id: int):
+        p = conn.execute("SELECT * FROM points WHERE id=?", (point_id,)).fetchone()
+        if not p:
+            raise HTTPException(404, "Point not found")
+        nxt = conn.execute("SELECT * FROM points WHERE game_id=? AND start>? ORDER BY start LIMIT 1",
+                           (p["game_id"], p["start"])).fetchone()
+        if not nxt:
+            raise HTTPException(400, "There's no next point")
+        conn.execute("UPDATE points SET end=?, source='manual' WHERE id=?", (max(p["end"], nxt["end"]), point_id))
+        conn.execute("UPDATE suggestions SET point_id=? WHERE point_id=?", (point_id, nxt["id"]))
+        conn.execute("DELETE FROM points WHERE id=?", (nxt["id"],))
+        conn.commit()
+        return {"ok": True}
 
     @app.post("/api/games/{game_id}/analyze")
     def reanalyze(game_id: int):
@@ -362,11 +442,21 @@ def create_app() -> FastAPI:
         return jobs.submit(None, None, game_id=game_id)
 
     @app.patch("/api/points/{point_id}")
-    def set_line(point_id: int, body: LineIn):
-        cur = conn.execute("UPDATE points SET line=? WHERE id=?", (body.line or None, point_id))
-        conn.commit()
-        if cur.rowcount == 0:
+    def patch_point(point_id: int, body: PointPatch):
+        p = conn.execute("SELECT * FROM points WHERE id=?", (point_id,)).fetchone()
+        if not p:
             raise HTTPException(404, "Point not found")
+        fields = body.model_dump(exclude_unset=True)
+        if "line" in fields:
+            conn.execute("UPDATE points SET line=? WHERE id=?", (fields["line"] or None, point_id))
+        if "start" in fields or "end" in fields:
+            start = fields.get("start", p["start"])
+            end = fields.get("end", p["end"])
+            if end <= start:
+                raise HTTPException(400, "A point must end after it starts")
+            # a corrected point is kept when points are found again
+            conn.execute("UPDATE points SET start=?, end=?, source='manual' WHERE id=?", (start, end, point_id))
+        conn.commit()
         return {"ok": True}
 
     @app.post("/api/suggestions/{sid}/accept")

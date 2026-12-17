@@ -1,60 +1,134 @@
-"""Split a game into points from the per-second activity signal."""
+"""Find point starts and stops in the per-second activity score."""
 from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable
 
 import numpy as np
 
+from .activity import _smooth, separability
+
+
+@dataclass
+class Detection:
+    points: list[tuple[int, int]]
+    quiet: float          # typical activity between points
+    active: float         # typical activity during play
+    enter: float          # a point starts when activity rises above this
+    exit: float           # ...and ends when it falls below this
+    smoothed: np.ndarray
+
 
 def detect_points(
-    signal,
-    smooth: int = 5,
-    enter: float = 0.55,
-    exit: float = 0.35,
-    min_gap: int = 12,
+    score,
+    sensitivity: float = 0.5,
+    min_gap: int = 25,
     min_point: int = 15,
-    pad: int = 2,
-) -> list[tuple[int, int]]:
-    """Return [(start_sec, end_sec)] for stretches of play.
+    smooth: int = 5,
+    splits: Iterable[float] = (),
+) -> Detection:
+    """Find stretches of play in a per-second activity score.
 
-    The signal is smoothed and rescaled so that its 20th percentile is 0 and
-    80th is 1, which adapts thresholds to each video. Hysteresis (enter/exit)
-    avoids flicker; lulls shorter than min_gap seconds are merged into the
-    surrounding point, and points shorter than min_point are dropped.
+    1. Smooth over `smooth` seconds and split the values into a quiet group and
+       a busy group (Otsu's method), giving typical quiet and active levels.
+       The split is done on a log scale, and if the busy group covers under
+       20% of the video it's only spikes (the camera whipping after a pull or
+       a huck), so the split is redone within the rest. Otherwise ordinary
+       play would look quiet next to the spikes.
+    2. With hysteresis, a point starts when activity rises past `enter` and
+       ends when it falls below `exit`, both set between the two levels.
+       Higher sensitivity lowers both, finding quieter play.
+    3. Lulls of `min_gap` seconds or less stay inside the point (fouls,
+       discussions), unless a split time falls in them. `splits` are times
+       known to separate points: a cut, or the boundary between uploaded files.
+    4. Points shorter than `min_point` seconds are dropped.
+    5. Edges are refined on a lightly smoothed signal: the start moves back to
+       where the rise begins (the pull), the end to where activity settles.
     """
-    x = np.asarray(signal, float)
+    x = np.asarray(score, float)
     n = len(x)
+    empty = Detection([], 0.0, 0.0, 0.0, 0.0, x)
     if n == 0:
-        return []
-    if smooth > 1:
-        k = np.ones(smooth) / smooth
-        x = np.convolve(np.pad(x, (smooth // 2, smooth - 1 - smooth // 2), mode="edge"), k, mode="valid")
-    lo, hi = np.percentile(x, 20), np.percentile(x, 80)
-    if hi <= lo:
-        return []
-    z = (x - lo) / (hi - lo)
+        return empty
+    xs = _smooth(x, smooth)
+    eps = max(0.01, 0.05 * float(np.percentile(xs, 95)))
+    ys = np.log(np.maximum(xs, 0) + eps)
+    sep, cut = separability(ys)
+    for _ in range(2):
+        if np.mean(ys > cut) >= 0.2:
+            break
+        sep2, cut2 = separability(ys[ys <= cut])  # busy group was only spikes
+        if sep2 < 0.3:
+            break
+        sep, cut = sep2, cut2
+    low, high = ys[ys <= cut], ys[ys > cut]
+    if sep < 0.3 or not len(low) or not len(high):
+        return Detection([], 0.0, 0.0, 0.0, 0.0, xs)  # no clear quiet/busy pattern
+    q, a = float(np.median(low)), float(np.median(high))
+    s = float(np.clip(sensitivity, 0, 1))
+    back = lambda y: float(np.exp(y) - eps)  # noqa: E731  log level -> activity value
+    quiet, active = back(q), back(a)
+    enter = back(q + (a - q) * (0.7 - 0.4 * s))
+    exit_ = back(q + (a - q) * (0.5 - 0.4 * s))
+    span = active - quiet
+    split_secs = sorted(int(round(t)) for t in splits)
 
     segments: list[list[int]] = []
-    active = False
-    for i, v in enumerate(z):
-        if not active and v > enter:
-            active = True
-            segments.append([i, i])
-        elif active:
-            if v < exit:
-                active = False
+    active_now = False
+    for i, v in enumerate(xs):
+        if not active_now and v > enter:
+            active_now = True
+            segments.append([i, i + 1])
+        elif active_now:
+            if v < exit_:
+                active_now = False
             else:
-                segments[-1][1] = i
-    # merge short lulls
+                segments[-1][1] = i + 1
+    # forced splits inside a segment (a cut while play looks continuous)
+    split_up: list[list[int]] = []
+    for a, b in segments:
+        for t in split_secs:
+            if a < t < b:
+                split_up.append([a, t])
+                a = t
+        split_up.append([a, b])
+    # merge short lulls unless a split lies between
     merged: list[list[int]] = []
-    for s in segments:
-        if merged and s[0] - merged[-1][1] <= min_gap:
-            merged[-1][1] = s[1]
+    for seg in split_up:
+        if merged and seg[0] - merged[-1][1] <= min_gap and not any(
+                merged[-1][1] - 1 <= t <= seg[0] + 1 for t in split_secs):
+            merged[-1][1] = seg[1]
         else:
-            merged.append(s)
+            merged.append(seg)
+
+    # refine edges on a lightly smoothed signal
+    fine = _smooth(x, 2)
+    settle = quiet + span * 0.2
     out = []
-    for s, e in merged:
-        if e - s + 1 >= min_point:
-            out.append((max(0, s - pad), min(n, e + 1 + pad)))
-    return out
+    for a, b in merged:
+        if b - a < min_point:
+            continue
+        lo_lim = max([0] + [t for t in split_secs if t <= a])
+        hi_lim = min([n] + [t for t in split_secs if t >= b])
+        while a > lo_lim and a > 0 and fine[a - 1] > settle and fine[a - 1] < fine[a] + 1e-9:
+            a -= 1          # walk back down the rising edge
+        while b < hi_lim and b < n and fine[b] > settle and fine[b] < fine[b - 1] + 1e-9:
+            b += 1          # walk forward down the falling edge
+        # within the current edge region, put boundaries where the steepest change is
+        a = _steepest(fine, max(lo_lim, a - 3), min(n - 1, a + 6), rising=True)
+        b = _steepest(fine, max(0, b - 6), min(hi_lim, b + 3), rising=False)
+        if b - a >= min_point:
+            out.append((a, b))
+    return Detection(out, quiet, active, enter, exit_, xs)
+
+
+def _steepest(x: np.ndarray, lo: int, hi: int, rising: bool) -> int:
+    """Index in [lo, hi] where x rises (or falls) most steeply."""
+    if hi - lo < 2:
+        return lo if rising else hi
+    d = np.diff(x[lo:hi + 1])
+    k = int(np.argmax(d) if rising else np.argmin(d))
+    return lo + k + (0 if rising else 1)
 
 
 def evaluate(detected, truth, tol: float = 10.0) -> dict:

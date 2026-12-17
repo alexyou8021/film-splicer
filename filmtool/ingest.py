@@ -276,7 +276,11 @@ def ingest(conn, paths: list[str], name: Optional[str] = None, max_height: int =
             os.unlink(lf.name)
         os.replace(tmp, out)
         meta = probe(str(out))
-        db.finish_game(conn, game_id, str(out), meta, method)
+        starts, t = [], 0.0
+        for m in metas[:-1]:
+            t += m["duration"]
+            starts.append(round(t, 2))
+        db.finish_game(conn, game_id, str(out), meta, method, starts)
     except BaseException:
         # Leave nothing half-done behind, including on Ctrl+C.
         db.delete_game(conn, game_id)

@@ -81,7 +81,7 @@ def cmd_analyze(args):
     try:
         r = analyze_game(conn, args.game, recompute=args.recompute,
                          progress=lambda f: print(f"\r  analyzing... {f * 100:5.1f}%", end="", file=sys.stderr, flush=True),
-                         min_gap=args.min_gap, min_point=args.min_point)
+                         sensitivity=args.sensitivity, min_gap=args.min_gap, min_point=args.min_point)
     except ValueError as e:
         sys.exit(f"Error: {e}")
     print(file=sys.stderr)
@@ -91,6 +91,37 @@ def cmd_analyze(args):
         print(f"  Note: {n}")
     for i, p in enumerate(db.get_points(conn, args.game), 1):
         print(f"  {i:>2}. {_clock(p['start'])} - {_clock(p['end'])}")
+
+
+def _parse_time(s: str) -> float:
+    from .points import parse_time
+    try:
+        return parse_time(s)
+    except ValueError:
+        sys.exit(f"Not a time: {s} (use seconds or m:ss)")
+
+
+def cmd_activity(args):
+    from .analyze import activity_at, load_activity
+    a = load_activity(args.game)
+    if not a or "smoothed" not in a:
+        sys.exit(f"Game {args.game} hasn't been analyzed. Run: python -m filmtool analyze {args.game}")
+    t0 = _parse_time(args.at)
+    t1 = _parse_time(args.to) if args.to else None
+    if args.each and t1 is not None:
+        for t in range(int(t0), int(t1) + 1):
+            r = activity_at(a, t)
+            bar = "#" * int(max(0, min(1.5, r["level"])) * 30)
+            print(f"{_clock(t):>7}  {r['level']:5.2f}  {r['label']:<10} {bar}")
+        return
+    r = activity_at(a, t0, t1)
+    when = _clock(t0) + (f" to {_clock(t1)}" if t1 is not None else "")
+    print(f"{when}: activity {r['level']:.2f} ({r['label']}), "
+          f"{'inside' if r['in_detected_point'] else 'outside'} a detected point")
+    print("  0 = this video's typical quiet level, 1 = its typical busy level")
+    for k, v in r["signals"].items():
+        if v is not None:
+            print(f"  {k:<7} {v:10.4f}   weight {r['weights'].get(k, 0):.2f}")
 
 
 def cmd_eval(args):
@@ -142,9 +173,17 @@ def main(argv=None):
     a = sub.add_parser("analyze", help="find points and suggest goals, turnovers and pulls")
     a.add_argument("game", type=int)
     a.add_argument("--recompute", action="store_true", help="measure motion again instead of using the saved result")
-    a.add_argument("--min-gap", type=int, default=12, help="shortest lull (s) that separates points")
-    a.add_argument("--min-point", type=int, default=15, help="shortest point (s) to keep")
+    a.add_argument("--sensitivity", type=float, help="0 to 1, higher finds quieter play (default 0.5)")
+    a.add_argument("--min-gap", type=int, help="lulls this long or shorter (s) stay inside a point (default 25)")
+    a.add_argument("--min-point", type=int, help="shortest point (s) to keep (default 15)")
     a.set_defaults(func=cmd_analyze)
+
+    a = sub.add_parser("activity", help="how much activity there was at a time, or over a range")
+    a.add_argument("game", type=int)
+    a.add_argument("--at", required=True, help="time, in seconds or m:ss")
+    a.add_argument("--to", help="end of a range (average over it)")
+    a.add_argument("--each", action="store_true", help="with --to: one line per second, with a bar")
+    a.set_defaults(func=cmd_activity)
 
     a = sub.add_parser("eval", help="compare found points with a hand-labeled CSV of start,end times")
     a.add_argument("game", type=int)

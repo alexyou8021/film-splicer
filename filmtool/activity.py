@@ -11,6 +11,12 @@ Dense optical flow minus that camera movement then gives player motion:
   pan     how fast the camera is moving (operators pan a lot during play)
   pan_x   which way the camera follows play, left/right: positive means the
           camera is turning right, i.e. play is heading right on screen
+  area_N  share of the frame moving faster than N pixels per sampled frame
+          (N = 1, 2, 4, 8) once the camera's movement is removed: roughly how
+          many players are running, and how hard, rather than how fast the
+          single fastest thing moves
+  cuts    times (seconds) where the picture jumps: an edit, or recording
+          stopped and started
 """
 from __future__ import annotations
 
@@ -20,6 +26,18 @@ import cv2
 import numpy as np
 
 from .video import iter_frames, probe
+
+VERSION = 2
+AREA_THRESHOLDS = (1, 2, 4, 8)
+
+
+def is_cut(prev: np.ndarray, gray: np.ndarray) -> bool:
+    """A hard change of picture between two samples, not camera movement."""
+    h1 = cv2.calcHist([prev], [0], None, [32], [0, 256])
+    h2 = cv2.calcHist([gray], [0], None, [32], [0, 256])
+    corr = cv2.compareHist(h1, h2, cv2.HISTCMP_CORREL)
+    diff = float(np.mean(cv2.absdiff(prev, gray)))
+    return corr < 0.6 and diff > 25
 
 
 def camera_shift(prev: np.ndarray, gray: np.ndarray, flow: np.ndarray) -> tuple[float, float]:
@@ -45,13 +63,17 @@ def compute_activity(
 ) -> dict:
     duration = probe(path)["duration"]
     n_sec = int(np.ceil(duration)) or 1
-    sums = {k: np.zeros(n_sec) for k in ("motion", "pan", "pan_x")}
+    keys = ["motion", "pan", "pan_x"] + [f"area_{n}" for n in AREA_THRESHOLDS]
+    sums = {k: np.zeros(n_sec) for k in keys}
     counts = np.zeros(n_sec)
+    cuts: list[float] = []
 
     prev = None
     for t, gray in iter_frames(path, sample_fps, width):
         gray = cv2.GaussianBlur(gray, (5, 5), 0)
-        if prev is not None:
+        if prev is not None and is_cut(prev, gray):
+            cuts.append(round(t, 1))  # flow across a cut is meaningless: skip this pair
+        elif prev is not None:
             flow = cv2.calcOpticalFlowFarneback(prev, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
             fx, fy = flow[..., 0], flow[..., 1]
             mx, my = camera_shift(prev, gray, flow)
@@ -61,22 +83,71 @@ def compute_activity(
             sums["pan"][s] += float(np.hypot(mx, my)) * sample_fps
             # The background slides left when the camera turns right.
             sums["pan_x"][s] += -mx * sample_fps
+            for n in AREA_THRESHOLDS:
+                sums[f"area_{n}"][s] += float(np.mean(residual > n))
             counts[s] += 1
         prev = gray
         if progress and duration:
             progress(min(1.0, t / duration))
 
     counts[counts == 0] = 1
-    out = {"sample_fps": sample_fps, "width": width}
+    out = {"version": VERSION, "sample_fps": sample_fps, "width": width, "cuts": cuts}
     for k, v in sums.items():
         out[k] = (v / counts).round(4).tolist()
     return out
 
 
-def combined_signal(activity: dict, pan_weight: float = 0.3) -> np.ndarray:
-    """Normalize motion and pan to comparable scales and blend them."""
-    def norm(x):
-        x = np.asarray(x, float)
-        lo, hi = np.percentile(x, 10), np.percentile(x, 90)
-        return (x - lo) / (hi - lo) if hi > lo else np.zeros_like(x)
-    return norm(activity["motion"]) + pan_weight * norm(activity["pan"])
+SIGNALS = ["motion", "pan"] + [f"area_{n}" for n in AREA_THRESHOLDS]
+
+
+def _norm(x: np.ndarray) -> np.ndarray:
+    lo, hi = np.percentile(x, 5), np.percentile(x, 95)
+    return np.clip((x - lo) / (hi - lo), 0, 1.5) if hi > lo else np.zeros_like(x)
+
+
+def _smooth(x: np.ndarray, k: int) -> np.ndarray:
+    if k <= 1 or len(x) < 2:
+        return x
+    return np.convolve(np.pad(x, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
+
+
+def separability(x: np.ndarray) -> tuple[float, float]:
+    """How cleanly x splits into a quiet group and a busy group (Otsu's method).
+
+    Returns (score 0..1, threshold). The score is the between-group share of
+    the variance: near 1 when the video alternates between two clear levels.
+    """
+    x = np.asarray(x, float)
+    if len(x) < 4 or np.ptp(x) == 0:
+        return 0.0, float(x.mean()) if len(x) else 0.0
+    hist, edges = np.histogram(x, bins=64)
+    p = hist / hist.sum()
+    mids = (edges[:-1] + edges[1:]) / 2
+    w = np.cumsum(p)
+    mu = np.cumsum(p * mids)
+    total = mu[-1]
+    between = (total * w - mu) ** 2 / np.maximum(w * (1 - w), 1e-12)
+    k = int(np.argmax(between[:-1]))
+    return float(between[k] / x.var()), float(edges[k + 1])
+
+
+def activity_score(activity: dict, smooth: int = 5) -> tuple[np.ndarray, dict]:
+    """One activity value per second, roughly 0 (quiet) to 1 (busy).
+
+    Each signal is rescaled to the video's own range, and the signals that
+    best separate quiet stretches from busy ones in this video get the most
+    weight (weight = separability squared). Returns (score, weights).
+    """
+    weights, parts = {}, []
+    for key in SIGNALS:
+        if key not in activity:
+            continue
+        x = _norm(np.asarray(activity[key], float))
+        sep, _ = separability(_smooth(x, smooth))
+        weights[key] = round(sep ** 2, 4)
+        parts.append((weights[key], x))
+    total = sum(w for w, _ in parts)
+    if not parts or total == 0:
+        n = len(activity.get("motion", []))
+        return np.zeros(n), weights
+    return sum(w * x for w, x in parts) / total, weights

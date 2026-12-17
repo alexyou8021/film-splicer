@@ -60,6 +60,7 @@ GAME_COLUMNS = {
     "audio_codec": "TEXT",
     "ingest_method": "TEXT",         # remux, transcode, concat
     "status": "TEXT DEFAULT 'ready'",  # ingesting, ready
+    "chunk_starts": "TEXT",          # JSON: seconds where each uploaded file after the first begins
 }
 
 
@@ -105,13 +106,14 @@ def start_game(conn, name: str, sources: list[str], fingerprint: str) -> int:
     return cur.lastrowid
 
 
-def finish_game(conn, game_id: int, path: str, meta: dict, method: str) -> None:
+def finish_game(conn, game_id: int, path: str, meta: dict, method: str,
+                chunk_starts: list[float] | None = None) -> None:
     conn.execute(
         """UPDATE games SET path=?, duration=?, fps=?, width=?, height=?, size=?,
-           video_codec=?, audio_codec=?, ingest_method=?, status='ready' WHERE id=?""",
+           video_codec=?, audio_codec=?, ingest_method=?, chunk_starts=?, status='ready' WHERE id=?""",
         (os.path.abspath(path), meta["duration"], meta["fps"], meta["display_width"],
          meta["display_height"], meta["size"], meta["video_codec"], meta["audio_codec"],
-         method, game_id),
+         method, json.dumps(chunk_starts or []), game_id),
     )
     conn.commit()
 
@@ -134,12 +136,17 @@ def get_suggestions(conn, game_id: int) -> list[dict]:
 
 
 def save_analysis(conn, game_id: int, segments, suggestions) -> None:
-    """Replace automatic points and open suggestions; keep manual points and
-    anything a person already accepted or dismissed."""
+    """Replace automatic points and open suggestions; keep points a person
+    added or corrected, and anything a person already accepted or dismissed.
+    Detected points that overlap a kept point are skipped."""
     conn.execute("DELETE FROM suggestions WHERE game_id=? AND status='open'", (game_id,))
     conn.execute("DELETE FROM points WHERE game_id=? AND source='auto'", (game_id,))
+    kept = rows(conn.execute("SELECT start, end FROM points WHERE game_id=?", (game_id,)))
     ids = []
     for s, e in segments:
+        if any(s < k["end"] and e > k["start"] for k in kept):
+            ids.append(None)
+            continue
         cur = conn.execute("INSERT INTO points (game_id, start, end, source) VALUES (?,?,?, 'auto')",
                            (game_id, float(s), float(e)))
         ids.append(cur.lastrowid)
@@ -148,6 +155,8 @@ def save_analysis(conn, game_id: int, segments, suggestions) -> None:
     for sg in suggestions:
         if any(d["type"] == sg.type and abs(d["t"] - sg.t) < 3 for d in decided):
             continue  # don't re-suggest something a person already decided
+        if ids[sg.point_index] is None:
+            continue  # its point overlaps one a person kept
         conn.execute(
             "INSERT INTO suggestions (game_id, point_id, t, type, confidence, detail) VALUES (?,?,?,?,?,?)",
             (game_id, ids[sg.point_index], sg.t, sg.type, sg.confidence, json.dumps(sg.detail)),
