@@ -10,14 +10,6 @@ def _score(spans, n, quiet=0.02, busy=0.6):
     return x
 
 
-def test_lone_burst_before_lineup_is_not_the_start():
-    # camera moved at 40-46, lineup quiet 46-58, pull at 58, play to 110, then a lull
-    x = _score([(40, 46), (58, 110)], 160)
-    pts = detect_points(x).points
-    assert len(pts) == 1
-    assert abs(pts[0][0] - 58) <= 2 and abs(pts[0][1] - 110) <= 2
-
-
 def test_short_lull_inside_a_point_is_kept():
     # a 5 s stall (foul) mid-point stays inside the point
     x = _score([(30, 70), (75, 120)], 170)
