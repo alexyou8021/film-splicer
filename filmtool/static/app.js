@@ -1,54 +1,13 @@
 "use strict";
-const $ = (id) => document.getElementById(id);
+// Upload page. Helpers ($, api, el, url, mins, mb) are in common.js.
+window.addEventListener("filmtool:unauthorized", () => openSettings());
 let files = [];          // File objects in listed order
 let uploadId = null;
 let busy = false;
 let currentXhr = null;
 let cancelled = false;
 
-// ---------- server connection ----------
-const defaults = window.FILMTOOL_CONFIG || { apiBase: "" };
-function apiBase() {
-  return (localStorage.getItem("filmtool.apiBase") ?? defaults.apiBase ?? "").replace(/\/+$/, "");
-}
-function token() { return localStorage.getItem("filmtool.token") || ""; }
-function authHeaders() { return token() ? { Authorization: "Bearer " + token() } : {}; }
-function url(path) { return apiBase() + path; }
-
 // ---------- helpers ----------
-function el(tag, attrs = {}, ...kids) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === "class") e.className = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v);
-  }
-  for (const c of kids) if (c != null) e.append(c);
-  return e;
-}
-function mb(bytes) {
-  return bytes >= 1e9 ? (bytes / 1e9).toFixed(2) + " GB" : Math.max(0.1, bytes / 1e6).toFixed(1) + " MB";
-}
-function mins(sec) {
-  const s = Math.round(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
-  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(r).padStart(2, "0");
-}
-async function api(method, path, body) {
-  let r;
-  try {
-    r = await fetch(url(path), {
-      method,
-      headers: { ...authHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch (e) {
-    throw new Error(`Can't reach the server${apiBase() ? " at " + apiBase() : ""}. Check Server settings.`);
-  }
-  const data = await r.json().catch(() => ({}));
-  if (r.status === 401) { openSettings(); throw new Error("The server needs a valid access token. Enter it in Server settings."); }
-  if (!r.ok) throw new Error(data.detail || r.statusText);
-  return data;
-}
 function setProgress(stage, frac, detail) {
   $("progressBox").hidden = false;
   $("stage").textContent = stage;
@@ -75,14 +34,12 @@ function renderFiles(uploaded = new Set()) {
     el("span", { class: "name", title: f.name }, `${i + 1}. ${f.name}`),
     el("span", { class: "muted" }, mb(f.size)),
     uploaded.has(i) ? el("span", { class: "done", "aria-label": "uploaded" }, "✓") : null,
-    el("button", { class: "icon", title: "Move up", "aria-label": `Move ${f.name} up`, disabled: busy || i === 0 ? "" : null,
+    el("button", { class: "icon", title: "Move up", "aria-label": `Move ${f.name} up`, disabled: busy || i === 0,
       onclick: () => { [files[i - 1], files[i]] = [files[i], files[i - 1]]; renderFiles(); } }, "↑"),
-    el("button", { class: "icon", title: "Move down", "aria-label": `Move ${f.name} down`, disabled: busy || i === files.length - 1 ? "" : null,
+    el("button", { class: "icon", title: "Move down", "aria-label": `Move ${f.name} down`, disabled: busy || i === files.length - 1,
       onclick: () => { [files[i + 1], files[i]] = [files[i], files[i + 1]]; renderFiles(); } }, "↓"),
-    el("button", { class: "icon", title: "Remove", "aria-label": `Remove ${f.name}`, disabled: busy ? "" : null,
+    el("button", { class: "icon", title: "Remove", "aria-label": `Remove ${f.name}`, disabled: busy,
       onclick: () => { files.splice(i, 1); renderFiles(); } }, "✕"))));
-  // el() sets disabled="" for true; drop the attribute entirely when null
-  document.querySelectorAll("#fileList button[disabled='null']").forEach((b) => b.removeAttribute("disabled"));
   $("addBtn").disabled = busy || !files.length;
 }
 $("fileInput").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
@@ -149,6 +106,7 @@ async function waitForJob(jobId) {
   for (;;) {
     const j = await api("GET", `/api/jobs/${jobId}`);
     if (j.status === "queued") setProgress("Waiting for another game to finish processing", 0);
+    else if (j.status === "running" && j.stage === "analyzing") setProgress("Finding points and suggesting goals and turnovers", j.progress, `${Math.round(j.progress * 100)}%`);
     else if (j.status === "running") setProgress("Processing: checking, ordering and merging", j.progress, `${Math.round(j.progress * 100)}%`);
     else if (j.status === "done") return finished(j.result);
     else return failed(j);
@@ -169,7 +127,16 @@ function finished(r) {
       el("ol", {}, ...r.files.map((f) => el("li", {}, `${f.name} (${mins(f.duration)}${f.recorded ? ", recorded " + new Date(f.recorded).toLocaleString() : ""})`))));
   }
   const title = $("gameName").value || $("gameName").placeholder || "Game " + r.game_id;
-  parts.push(el("div", {}, el("button", { onclick: () => play(r.video_url, title) }, "Watch")));
+  const a = r.analysis || {};
+  if (a.error) parts.push(el("div", {}, a.error));
+  else if (a.points !== undefined) {
+    const sg = a.suggestions;
+    parts.push(el("div", {}, `Found ${a.points} points, with ${sg.goal} goals and ${sg.turnover} turnovers suggested.`));
+    for (const n of a.notes || []) parts.push(el("div", { class: "small" }, n));
+  }
+  parts.push(el("div", { class: "row" },
+    el("a", { class: "button primary", href: `game.html?id=${r.game_id}` }, "Review points"),
+    el("button", { onclick: () => play(r.video_url, title) }, "Watch")));
   notice("ok", "Game added", ...parts);
   if (r.warnings.length) {
     $("result").append(el("div", { class: "notice warn" }, el("b", {}, "Worth checking"),
@@ -218,7 +185,9 @@ async function loadGames() {
     el("td", {}, g.size ? mb(g.size) : "–"),
     el("td", {}, new Date(g.created.replace(" ", "T") + "Z").toLocaleDateString()),
     el("td", {}, g.status === "ready" && g.video_url
-      ? el("button", { onclick: () => play(g.video_url, g.name) }, "Watch")
+      ? el("span", { class: "actions" },
+          el("a", { class: "button", href: `game.html?id=${g.id}` }, "Open"),
+          el("button", { onclick: () => play(g.video_url, g.name) }, "Watch"))
       : el("span", { class: "muted" }, g.status)))));
 }
 function play(videoUrl, name) {

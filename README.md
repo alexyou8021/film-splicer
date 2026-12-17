@@ -34,6 +34,41 @@ Uploads stream to `data/uploads/<upload id>/` and are deleted once the game is
 merged. If processing fails (a duplicate, say), the upload is kept so you can
 retry without uploading again; leftover uploads are cleared after a day.
 
+## Finding points and suggestions
+
+After a game is merged, the server analyzes it (also `filmtool analyze GAME`):
+
+1. **Motion signals, per second.** Distinctive points (field markings, cones,
+   grass texture, players) are tracked between frames sampled 5 times a second,
+   and RANSAC fits the camera's movement while ignoring the players. That gives
+   how fast and which way the camera pans. Subtracting the camera's movement
+   from dense optical flow gives how much the players move.
+2. **Points.** The smoothed signal is rescaled to each video (its 20th
+   percentile is "between points", its 80th "during play"). A point starts
+   above 0.55 and ends below 0.35; lulls of 12 seconds or less stay inside the
+   point (fouls, stoppages), and bursts under 15 seconds are dropped.
+3. **Suggestions**, from the direction the camera follows play:
+   - **Pull:** the first fast camera move near a point's start.
+   - **Turnover:** a sustained flip in direction (at least 5 seconds each way),
+     since the other team now attacks the other way. Quick swings are ignored.
+   - **Goal, hold or break:** if play ends heading the way offense first
+     attacked, offense scored (hold); otherwise defense did (break).
+   - **Who:** set our line for point 1 on the game page. Each later point's line
+     follows from who scored before (the scoring team pulls next), so every
+     goal and turnover gets a team. A tagged or accepted goal overrides the
+     suggestion.
+
+On the game page (**Open** next to a game), accept or dismiss each suggestion.
+Accepting a goal or turnover creates a tag; accepting a pull moves the point's
+start. **Undo** reverses either. Running the analysis again keeps what you
+accepted or dismissed.
+
+Limits: a fixed camera that never pans gets points but no direction-based
+suggestions (the page says so). Heavy zooming, camera cuts, and long stoppages
+will cause mistakes, so these are suggestions, not stats. It has been checked
+on synthetic games only so far; on real footage, label one game's point times
+and run `filmtool eval GAME truth.csv`.
+
 ## Hosting: page on GitHub Pages, server on Render
 
 GitHub Pages can only host static files, so the page lives there and the server
@@ -103,6 +138,8 @@ halves) are joined into one game:
 | `add VIDEO... [--name] [--order] [--max-height] [--allow-duplicate]` | Add a game from one video, or several chunks of one recording |
 | `list` | List games |
 | `show GAME` | Show one game with its point and tag counts |
+| `analyze GAME [--recompute]` | Find points and suggest pulls, turnovers and goals |
+| `eval GAME truth.csv` | Compare found points with hand-labeled `start,end` times |
 | `serve [--host] [--port]` | Run the upload website |
 
 The database is `./data/film.db`, or `$FILMTOOL_DATA/film.db` if that variable is set.
@@ -170,10 +207,14 @@ filmtool/
   cli.py     command-line tool
   db.py      SQLite schema, queries and upgrades for older databases
   ingest.py  validation, chunk ordering, duplicate check, joining and normalizing
+  activity.py  per-second motion and camera direction
+  points.py    point detection and evaluation
+  suggest.py   pull, turnover and goal suggestions; who scored
+  analyze.py   runs the three above and saves the results
   video.py   video metadata via ffprobe
   server.py  upload website API (FastAPI): token, CORS, signed video links
-  static/    upload page (also deployed to GitHub Pages)
+  static/    upload page and game page (also deployed to GitHub Pages)
 .github/workflows/pages.yml   deploys the page to GitHub Pages
 Dockerfile, render.yaml       server hosting
-tests/
+tests/       synth.py makes scripted synthetic games for the analysis tests
 ```

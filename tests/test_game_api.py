@@ -1,0 +1,100 @@
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from filmtool.server import create_app
+
+from . import synth
+
+
+@pytest.fixture(scope="module")
+def game(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("api")
+    mp = pytest.MonkeyPatch()
+    mp.setenv("FILMTOOL_DATA", str(tmp / "data"))
+    mp.delenv("FILMTOOL_TOKEN", raising=False)
+    video = tmp / "game.mp4"
+    synth.render(synth.SCRIPT, video)
+    with TestClient(create_app()) as c:
+        uid = c.post("/api/uploads").json()["upload_id"]
+        c.put(f"/api/uploads/{uid}/files/0", params={"name": "game.mp4"}, content=video.read_bytes())
+        job = c.post(f"/api/uploads/{uid}/ingest", json={"name": "Synth"}).json()
+        stages = set()
+        for _ in range(600):
+            j = c.get(f"/api/jobs/{job['id']}").json()
+            stages.add(j["stage"])
+            if j["status"] in ("done", "failed"):
+                break
+            time.sleep(0.1)
+        assert j["status"] == "done", j
+        yield c, j, stages
+    mp.undo()
+
+
+def detail(c, gid):
+    return c.get(f"/api/games/{gid}").json()
+
+
+def test_upload_runs_analysis(game):
+    c, job, stages = game
+    a = job["result"]["analysis"]
+    assert a["points"] == 3 and a["suggestions"]["goal"] == 3 and a["suggestions"]["turnover"] == 3
+    assert "analyzing" in stages
+    assert len(c.get(f"/api/games/{job['result']['game_id']}/activity").json()["pan_x"]) > 100
+
+
+def test_teams_unknown_until_first_line_set(game):
+    c, job, _ = game
+    gid = job["result"]["game_id"]
+    d = detail(c, gid)
+    assert all(s["team"] is None for s in d["suggestions"])
+    goal = next(s for s in d["suggestions"] if s["type"] == "goal")
+    assert c.post(f"/api/suggestions/{goal['id']}/accept", json={}).status_code == 400
+
+    assert c.patch(f"/api/points/{d['points'][0]['id']}", json={"line": "O"}).status_code == 200
+    d = detail(c, gid)
+    assert [p["scorer"] for p in d["points"]] == ["us", "us", "them"]
+    assert [p["line"] for p in d["points"]] == ["O", "D", "D"]
+    assert (d["points"][-1]["score_us"], d["points"][-1]["score_them"]) == (2, 1)
+
+
+def test_accept_dismiss_and_undo(game):
+    c, job, _ = game
+    gid = job["result"]["game_id"]
+    d = detail(c, gid)
+    turnover = next(s for s in d["suggestions"] if s["type"] == "turnover")
+    goal = next(s for s in d["suggestions"] if s["type"] == "goal")
+
+    assert c.post(f"/api/suggestions/{turnover['id']}/accept", json={"event_type": "drop"}).status_code == 200
+    assert c.post(f"/api/suggestions/{goal['id']}/accept", json={}).status_code == 200
+    d = detail(c, gid)
+    types = sorted((e["type"], e["team"]) for e in d["events"])
+    assert types == [("drop", turnover["team"] or "us"), ("goal", "us")]
+    assert c.post(f"/api/suggestions/{goal['id']}/accept", json={}).status_code == 409
+
+    # undo removes the tag again
+    assert c.post(f"/api/suggestions/{goal['id']}/reopen").status_code == 200
+    assert [e["type"] for e in detail(c, gid)["events"]] == ["drop"]
+
+    # dismissing a goal: that point has no scorer, so the next line is unknown again
+    assert c.post(f"/api/suggestions/{goal['id']}/dismiss").status_code == 200
+    d = detail(c, gid)
+    assert d["points"][0]["scorer"] is None and d["points"][1]["line"] is None
+
+
+def test_reanalyze_and_errors(game):
+    c, job, _ = game
+    gid = job["result"]["game_id"]
+    j = c.post(f"/api/games/{gid}/analyze").json()
+    for _ in range(300):
+        j = c.get(f"/api/jobs/{j['id']}").json()
+        if j["status"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert j["status"] == "done"
+    d = detail(c, gid)
+    assert sum(1 for s in d["suggestions"] if s["status"] == "dismissed") == 1  # decision kept
+    assert c.get("/api/games/999").status_code == 404
+    assert c.post("/api/suggestions/999/accept", json={}).status_code == 404
+    assert c.patch("/api/points/999", json={"line": "O"}).status_code == 404

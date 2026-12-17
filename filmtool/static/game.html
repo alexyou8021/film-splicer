@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game · filmtool</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a href="index.html" class="back">← All games</a>
+  <strong id="gameTitle">Game</strong>
+  <span id="score" class="score"></span>
+</header>
+<main class="wide">
+  <div id="message" aria-live="polite"></div>
+  <section class="card">
+    <video id="video" controls preload="metadata"></video>
+    <canvas id="timeline" height="70" role="img" aria-label="Timeline of activity, points and suggestions. Click to jump."></canvas>
+    <div class="legend small muted">
+      <span><i class="sw act"></i>activity</span>
+      <span><i class="sw pt"></i>point</span>
+      <span><i class="sw goal"></i>goal</span>
+      <span><i class="sw to"></i>turnover</span>
+      <span><i class="sw pull"></i>pull</span>
+      <span>outlined = suggestion, filled = accepted</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row between">
+      <h2>Points</h2>
+      <span class="row tight">
+        <label class="inline">Our line in point 1
+          <select id="firstLine">
+            <option value="">Not set</option>
+            <option value="O">Offense (we received)</option>
+            <option value="D">Defense (we pulled)</option>
+          </select>
+        </label>
+        <button id="reanalyze">Run analysis again</button>
+      </span>
+    </div>
+    <p class="muted small" id="lineHint">Set our line in point 1 and each suggested goal shows who scored. Later lines follow from who scored before, and you can override any point.</p>
+    <div id="notes"></div>
+    <ol id="points" class="points"></ol>
+  </section>
+</main>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

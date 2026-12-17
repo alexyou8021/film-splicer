@@ -71,7 +71,38 @@ def cmd_show(args):
     if g["source_paths"]:
         for src in json.loads(g["source_paths"]):
             print(f"  source: {src}")
-    print(f"  points: {len(db.get_points(conn, g['id']))}  tags: {len(db.get_events(conn, g['id']))}")
+    open_sugs = sum(1 for x in db.get_suggestions(conn, g["id"]) if x["status"] == "open")
+    print(f"  points: {len(db.get_points(conn, g['id']))}  tags: {len(db.get_events(conn, g['id']))}  open suggestions: {open_sugs}")
+
+
+def cmd_analyze(args):
+    from .analyze import analyze_game
+    conn = db.connect()
+    try:
+        r = analyze_game(conn, args.game, recompute=args.recompute,
+                         progress=lambda f: print(f"\r  analyzing... {f * 100:5.1f}%", end="", file=sys.stderr, flush=True),
+                         min_gap=args.min_gap, min_point=args.min_point)
+    except ValueError as e:
+        sys.exit(f"Error: {e}")
+    print(file=sys.stderr)
+    s = r["suggestions"]
+    print(f"Found {r['points']} points. Suggestions: {s['goal']} goals, {s['turnover']} turnovers, {s['pull']} pull adjustments.")
+    for n in r["notes"]:
+        print(f"  Note: {n}")
+    for i, p in enumerate(db.get_points(conn, args.game), 1):
+        print(f"  {i:>2}. {_clock(p['start'])} - {_clock(p['end'])}")
+
+
+def cmd_eval(args):
+    from .points import evaluate, read_truth_csv
+    conn = db.connect()
+    detected = [(p["start"], p["end"]) for p in db.get_points(conn, args.game)]
+    print(json.dumps(evaluate(detected, read_truth_csv(args.truth), tol=args.tol), indent=2))
+
+
+def _clock(s: float) -> str:
+    s = int(s)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
 def cmd_serve(args):
@@ -107,6 +138,19 @@ def main(argv=None):
     a = sub.add_parser("show", help="show one game")
     a.add_argument("game", type=int)
     a.set_defaults(func=cmd_show)
+
+    a = sub.add_parser("analyze", help="find points and suggest goals, turnovers and pulls")
+    a.add_argument("game", type=int)
+    a.add_argument("--recompute", action="store_true", help="measure motion again instead of using the saved result")
+    a.add_argument("--min-gap", type=int, default=12, help="shortest lull (s) that separates points")
+    a.add_argument("--min-point", type=int, default=15, help="shortest point (s) to keep")
+    a.set_defaults(func=cmd_analyze)
+
+    a = sub.add_parser("eval", help="compare found points with a hand-labeled CSV of start,end times")
+    a.add_argument("game", type=int)
+    a.add_argument("truth")
+    a.add_argument("--tol", type=float, default=10.0)
+    a.set_defaults(func=cmd_eval)
 
     a = sub.add_parser("serve", help="run the upload website")
     a.add_argument("--host", default="127.0.0.1")

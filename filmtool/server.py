@@ -24,8 +24,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import json
+
 from . import db
+from .analyze import analyze_game, load_activity
 from .ingest import DuplicateError, IngestError, ingest
+from .suggest import resolve_teams
 
 STATIC = Path(__file__).parent / "static"
 UPLOAD_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -92,6 +96,15 @@ def clear_stale_uploads(max_age: float = STALE_UPLOAD_SECONDS) -> None:
             shutil.rmtree(d, ignore_errors=True)
 
 
+class LineIn(BaseModel):
+    line: Optional[Literal["O", "D", ""]] = None
+
+
+class AcceptIn(BaseModel):
+    team: Optional[Literal["us", "them"]] = None
+    event_type: Literal["goal", "throwaway", "drop", "stall", "block"] = "throwaway"
+
+
 class IngestRequest(BaseModel):
     name: Optional[str] = Field(None, max_length=200)
     order: Literal["auto", "time", "name", "given"] = "auto"
@@ -107,9 +120,10 @@ class Jobs:
         self.queue: queue.Queue = queue.Queue()
         threading.Thread(target=self._work, daemon=True).start()
 
-    def submit(self, upload_id: str, req: IngestRequest) -> dict:
-        job = {"id": uuid.uuid4().hex, "upload_id": upload_id, "status": "queued",
-               "progress": 0.0, "result": None, "error": None, "duplicate_of": None}
+    def submit(self, upload_id: Optional[str], req: Optional[IngestRequest], game_id: Optional[int] = None) -> dict:
+        """Queue an upload to ingest (then analyze), or with game_id, re-analyze a game."""
+        job = {"id": uuid.uuid4().hex, "upload_id": upload_id, "game_id": game_id, "status": "queued",
+               "stage": None, "progress": 0.0, "result": None, "error": None, "duplicate_of": None}
         with self.lock:
             self.jobs[job["id"]] = job
         self.queue.put((job, req))
@@ -120,22 +134,39 @@ class Jobs:
             j = self.jobs.get(job_id)
             return dict(j) if j else None
 
-    def active_for(self, upload_id: str) -> bool:
+    def active_for(self, upload_id: Optional[str] = None, game_id: Optional[int] = None) -> bool:
         with self.lock:
-            return any(j["upload_id"] == upload_id and j["status"] in ("queued", "running")
+            return any(j["status"] in ("queued", "running")
+                       and ((upload_id and j["upload_id"] == upload_id) or (game_id and j["game_id"] == game_id))
                        for j in self.jobs.values())
 
     def _set(self, job: dict, **kw) -> None:
         with self.lock:
             job.update(kw)
 
+    def _analyze(self, conn, job: dict, game_id: int) -> dict:
+        self._set(job, stage="analyzing", progress=0.0)
+        try:
+            return analyze_game(conn, game_id, progress=lambda f: self._set(job, progress=round(f, 3)))
+        except Exception as e:  # the game is still usable without analysis
+            return {"error": f"Finding points failed: {e}"}
+
     def _work(self) -> None:
         while True:
             job, req = self.queue.get()
             self._set(job, status="running")
-            upload = uploads_dir() / job["upload_id"]
             conn = db.connect()
+            if job["upload_id"] is None:  # re-analysis of an existing game
+                try:
+                    analysis = self._analyze(conn, job, job["game_id"])
+                    self._set(job, status="failed" if "error" in analysis else "done",
+                              error=analysis.get("error"), result={"analysis": analysis}, progress=1.0)
+                finally:
+                    conn.close()
+                continue
+            upload = uploads_dir() / job["upload_id"]
             try:
+                self._set(job, stage="merging")
                 paths, names = staged_files(upload)
                 r = ingest(conn, paths, name=req.name or None, order=req.order,
                            allow_duplicate=req.allow_duplicate, source_names=names,
@@ -152,6 +183,8 @@ class Jobs:
                     "video_url": video_link(settings()["token"], r.game_id),
                 }
                 shutil.rmtree(upload, ignore_errors=True)  # the merged copy is all we keep
+                self._set(job, game_id=r.game_id)
+                result["analysis"] = self._analyze(conn, job, r.game_id)
                 self._set(job, status="done", progress=1.0, result=result)
             except DuplicateError as e:
                 self._set(job, status="failed", error=str(e), duplicate_of=e.game["id"])
@@ -185,7 +218,7 @@ def create_app() -> FastAPI:
         # Added after the token check so it wraps it: error responses carry CORS headers too.
         app.add_middleware(
             CORSMiddleware, allow_origins=cfg["origins"],
-            allow_methods=["GET", "POST", "PUT", "DELETE"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
             allow_headers=["Authorization", "Content-Type"],
         )
 
@@ -259,12 +292,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/games")
     def games():
-        out = []
-        for g in db.list_games(conn):
-            g = {k: v for k, v in g.items() if k not in ("path", "fingerprint")}  # no server paths
-            g["video_url"] = video_link(token, g["id"]) if g["status"] == "ready" else None
-            out.append(g)
-        return out
+        return [public_game(g) for g in db.list_games(conn)]
 
     @app.get("/api/games/{game_id}/video")
     def video(game_id: int, expires: int = 0, sig: str = ""):
@@ -276,6 +304,120 @@ def create_app() -> FastAPI:
         if not g or g["status"] != "ready" or not os.path.isfile(g["path"]):
             raise HTTPException(404, "Video not found")
         return FileResponse(g["path"], media_type="video/mp4")  # handles Range for seeking
+
+    def public_game(g: dict) -> dict:
+        g = {k: v for k, v in g.items() if k not in ("path", "fingerprint")}  # no server paths
+        g["video_url"] = video_link(token, g["id"]) if g["status"] == "ready" else None
+        return g
+
+    def game_or_404(game_id: int) -> dict:
+        g = db.get_game(conn, game_id)
+        if not g:
+            raise HTTPException(404, "Game not found")
+        return g
+
+    def suggestion_or_404(sid: int) -> dict:
+        r = conn.execute("SELECT * FROM suggestions WHERE id=?", (sid,)).fetchone()
+        if not r:
+            raise HTTPException(404, "Suggestion not found")
+        r = dict(r)
+        r["detail"] = json.loads(r["detail"] or "{}")
+        return r
+
+    def resolved(game_id: int):
+        points = db.get_points(conn, game_id)
+        sugs = db.get_suggestions(conn, game_id)
+        events = db.get_events(conn, game_id)
+        return points, sugs, events, resolve_teams(points, sugs, events)
+
+    @app.get("/api/games/{game_id}")
+    def game_detail(game_id: int):
+        g = game_or_404(game_id)
+        points, sugs, events, teams = resolved(game_id)
+        us = them = 0
+        for p in points:
+            info = teams["points"][p["id"]]
+            p.update(info)
+            us += info["scorer"] == "us"
+            them += info["scorer"] == "them"
+            p["score_us"], p["score_them"] = us, them
+        for sg in sugs:
+            sg["team"] = teams["suggestions"].get(sg["id"])
+        return {"game": public_game(g), "points": points, "suggestions": sugs, "events": events,
+                "analyzing": jobs.active_for(game_id=game_id)}
+
+    @app.get("/api/games/{game_id}/activity")
+    def activity(game_id: int):
+        game_or_404(game_id)
+        a = load_activity(game_id) or {}
+        return {k: a.get(k, []) for k in ("motion", "pan", "pan_x")}
+
+    @app.post("/api/games/{game_id}/analyze")
+    def reanalyze(game_id: int):
+        g = game_or_404(game_id)
+        if g["status"] != "ready":
+            raise HTTPException(400, "Game isn't ready")
+        if jobs.active_for(game_id=game_id):
+            raise HTTPException(409, "Already analyzing this game")
+        return jobs.submit(None, None, game_id=game_id)
+
+    @app.patch("/api/points/{point_id}")
+    def set_line(point_id: int, body: LineIn):
+        cur = conn.execute("UPDATE points SET line=? WHERE id=?", (body.line or None, point_id))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(404, "Point not found")
+        return {"ok": True}
+
+    @app.post("/api/suggestions/{sid}/accept")
+    def accept(sid: int, body: AcceptIn):
+        sg = suggestion_or_404(sid)
+        if sg["status"] != "open":
+            raise HTTPException(409, f"Already {sg['status']}")
+        detail = sg["detail"]
+        if sg["type"] == "pull":
+            p = conn.execute("SELECT * FROM points WHERE id=?", (sg["point_id"],)).fetchone()
+            if not p:
+                raise HTTPException(400, "Its point no longer exists")
+            detail["previous_start"] = p["start"]
+            conn.execute("UPDATE points SET start=? WHERE id=?", (sg["t"], p["id"]))
+        else:
+            team = body.team
+            if team is None:
+                _, _, _, teams = resolved(sg["game_id"])
+                team = teams["suggestions"].get(sid)
+            if team is None:
+                raise HTTPException(400, "Choose which team, or set our line for the first point")
+            etype = "goal" if sg["type"] == "goal" else body.event_type
+            cur = conn.execute(
+                "INSERT INTO events (game_id, t, type, team, note) VALUES (?,?,?,?, 'from suggestion')",
+                (sg["game_id"], sg["t"], etype, team))
+            detail["event_id"] = cur.lastrowid
+        conn.execute("UPDATE suggestions SET status='accepted', detail=? WHERE id=?", (json.dumps(detail), sid))
+        conn.commit()
+        return {"ok": True}
+
+    @app.post("/api/suggestions/{sid}/dismiss")
+    def dismiss(sid: int):
+        sg = suggestion_or_404(sid)
+        if sg["status"] != "open":
+            raise HTTPException(409, f"Already {sg['status']}")
+        conn.execute("UPDATE suggestions SET status='dismissed' WHERE id=?", (sid,))
+        conn.commit()
+        return {"ok": True}
+
+    @app.post("/api/suggestions/{sid}/reopen")
+    def reopen(sid: int):
+        """Undo an accept or dismiss."""
+        sg = suggestion_or_404(sid)
+        detail = sg["detail"]
+        if "event_id" in detail:
+            conn.execute("DELETE FROM events WHERE id=?", (detail.pop("event_id"),))
+        if "previous_start" in detail:
+            conn.execute("UPDATE points SET start=? WHERE id=?", (detail.pop("previous_start"), sg["point_id"]))
+        conn.execute("UPDATE suggestions SET status='open', detail=? WHERE id=?", (json.dumps(detail), sid))
+        conn.commit()
+        return {"ok": True}
 
     # The page itself, for running everything from one address (on your computer).
     # On GitHub Pages the same files are served by GitHub instead.

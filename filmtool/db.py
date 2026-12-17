@@ -33,7 +33,18 @@ CREATE TABLE IF NOT EXISTS events (
     player2 TEXT,
     note TEXT
 );
+CREATE TABLE IF NOT EXISTS suggestions (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+    point_id INTEGER REFERENCES points(id) ON DELETE SET NULL,
+    t REAL NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('pull','turnover','goal')),
+    confidence REAL,
+    detail TEXT,                 -- JSON
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','accepted','dismissed'))
+);
 CREATE INDEX IF NOT EXISTS idx_points_game ON points(game_id, start);
+CREATE INDEX IF NOT EXISTS idx_suggestions_game ON suggestions(game_id, t);
 CREATE INDEX IF NOT EXISTS idx_events_game ON events(game_id, t);
 """
 
@@ -113,6 +124,41 @@ def delete_game(conn, game_id: int) -> None:
 def find_by_fingerprint(conn, fingerprint: str) -> dict | None:
     r = conn.execute("SELECT * FROM games WHERE fingerprint=? AND status='ready'", (fingerprint,)).fetchone()
     return dict(r) if r else None
+
+
+def get_suggestions(conn, game_id: int) -> list[dict]:
+    out = rows(conn.execute("SELECT * FROM suggestions WHERE game_id=? ORDER BY t", (game_id,)))
+    for r in out:
+        r["detail"] = json.loads(r["detail"] or "{}")
+    return out
+
+
+def save_analysis(conn, game_id: int, segments, suggestions) -> None:
+    """Replace automatic points and open suggestions; keep manual points and
+    anything a person already accepted or dismissed."""
+    conn.execute("DELETE FROM suggestions WHERE game_id=? AND status='open'", (game_id,))
+    conn.execute("DELETE FROM points WHERE game_id=? AND source='auto'", (game_id,))
+    ids = []
+    for s, e in segments:
+        cur = conn.execute("INSERT INTO points (game_id, start, end, source) VALUES (?,?,?, 'auto')",
+                           (game_id, float(s), float(e)))
+        ids.append(cur.lastrowid)
+    decided = rows(conn.execute(
+        "SELECT type, t FROM suggestions WHERE game_id=? AND status IN ('accepted','dismissed')", (game_id,)))
+    for sg in suggestions:
+        if any(d["type"] == sg.type and abs(d["t"] - sg.t) < 3 for d in decided):
+            continue  # don't re-suggest something a person already decided
+        conn.execute(
+            "INSERT INTO suggestions (game_id, point_id, t, type, confidence, detail) VALUES (?,?,?,?,?,?)",
+            (game_id, ids[sg.point_index], sg.t, sg.type, sg.confidence, json.dumps(sg.detail)),
+        )
+    conn.commit()
+
+
+def analysis_dir() -> Path:
+    d = data_dir() / "analysis"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def videos_dir() -> Path:

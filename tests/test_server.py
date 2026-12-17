@@ -140,6 +140,10 @@ def test_cors_only_for_allowed_site(secured):
     pre = {"Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "authorization"}
     ok = c.options("/api/uploads/x/files/0", headers={"Origin": "https://alexyou8021.github.io", **pre})
     assert ok.status_code == 200 and ok.headers["access-control-allow-origin"] == "https://alexyou8021.github.io"
+    patch = c.options("/api/points/1", headers={"Origin": "https://alexyou8021.github.io",
+                                                "Access-Control-Request-Method": "PATCH",
+                                                "Access-Control-Request-Headers": "authorization, content-type"})
+    assert patch.status_code == 200 and "PATCH" in patch.headers["access-control-allow-methods"]
     bad = c.options("/api/games", headers={"Origin": "https://evil.example", **pre})
     assert "access-control-allow-origin" not in bad.headers
     # a 401 still carries CORS headers, so the page can show "wrong token"

@@ -5,6 +5,9 @@ import json
 import os
 import subprocess
 from datetime import datetime, timezone
+from typing import Iterator
+
+import numpy as np
 
 
 class ProbeError(ValueError):
@@ -90,3 +93,28 @@ def probe(path: str) -> dict:
         "size": int(fmt.get("size") or os.path.getsize(path)),
         "creation_time": _creation_time(fmt, video),
     }
+
+
+def iter_frames(path: str, sample_fps: float = 5.0, width: int = 320) -> Iterator[tuple[float, np.ndarray]]:
+    """Yield (time_seconds, grayscale frame) sampled at sample_fps, scaled to `width`."""
+    meta = probe(path)
+    # ffmpeg applies rotation metadata when decoding, so use the displayed size.
+    height = max(2, int(round(width * meta["display_height"] / meta["display_width"] / 2)) * 2)
+    cmd = [
+        "ffmpeg", "-v", "error", "-i", path,
+        "-vf", f"fps={sample_fps},scale={width}:{height},format=gray",
+        "-f", "rawvideo", "pipe:1",
+    ]
+    frame_bytes = width * height
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    try:
+        i = 0
+        while True:
+            buf = proc.stdout.read(frame_bytes)
+            if len(buf) < frame_bytes:
+                break
+            yield i / sample_fps, np.frombuffer(buf, np.uint8).reshape(height, width)
+            i += 1
+    finally:
+        proc.stdout.close()
+        proc.wait()

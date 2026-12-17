@@ -41,3 +41,31 @@ td:last-child { text-align: right; }
 video { width: 100%; background: #000; border-radius: 6px; max-height: 60vh; }
 .conn { margin-left: auto; font-size: 13px; }
 header button { font-size: 13px; padding: 4px 10px; }
+a.button { display: inline-block; font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); text-decoration: none; }
+a.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.actions { display: inline-flex; gap: 6px; }
+main.wide { max-width: 1000px; }
+header .back { color: var(--muted); text-decoration: none; }
+.score { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+#timeline { width: 100%; height: 70px; margin-top: 8px; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 6px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+.sw.act { background: #d5dbd7; border-radius: 2px; } .sw.pt { background: #8fd1a8; border-radius: 2px; }
+.sw.goal { background: #c0392b; } .sw.to { background: #2563a8; } .sw.pull { background: #8e44ad; }
+.row.between { justify-content: space-between; align-items: center; margin: 0 0 6px; }
+.row.tight { gap: 8px; margin: 0; align-items: flex-end; }
+label.inline { flex-direction: column; }
+.points { list-style: none; padding: 0; margin: 0; }
+.point { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.point-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.grow { flex: 1; }
+.pill { font-size: 12px; padding: 1px 8px; border-radius: 10px; }
+.pill.hold { background: #dcf1e3; color: #17603b; } .pill.break { background: #f8e1dd; color: #8e2b1e; }
+.sugs { list-style: none; padding: 0; margin: 8px 0 0; }
+.sug { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-top: 1px solid #f0f2f0; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.sug.accepted { background: #f4faf6; }
+.sug .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.sug select, .point-head select { padding: 3px 6px; font-size: 13px; }
+.sug button { padding: 3px 10px; font-size: 13px; }
+.linklike { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-weight: 600; }
+.done { color: var(--accent); font-size: 13px; }
