@@ -26,6 +26,8 @@ async function load() {
   document.title = data.game.name + " · filmtool";
   $("gameTitle").textContent = data.game.name;
   render();
+  $("reanalyze").textContent = data.analyzed ? "Analyze again" : "Analyze";
+  $("reanalyze").disabled = data.analyzing;
   if (data.analyzing) {
     message("warn", "Finding points… this page updates when it's done.");
     clearTimeout(pollTimer);
@@ -50,7 +52,9 @@ function render() {
 
   if (!pts.length) {
     $("points").replaceChildren(el("p", { class: "muted" },
-      data.analyzing ? "Working on it…" : "No points found yet. Try “Run analysis again”."));
+      data.analyzing ? "Working on it…"
+        : data.analyzed ? "No points were found. Try “Analyze again”, or mark points by hand."
+        : "This game hasn't been analyzed yet. Press “Analyze” to find the points."));
     draw();
     return;
   }

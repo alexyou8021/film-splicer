@@ -135,7 +135,7 @@ class Jobs:
         threading.Thread(target=self._work, daemon=True).start()
 
     def submit(self, upload_id: Optional[str], req: Optional[IngestRequest], game_id: Optional[int] = None) -> dict:
-        """Queue an upload to ingest (then analyze), or with game_id, re-analyze a game."""
+        """Queue an upload to merge into a game, or with game_id, analyze a game."""
         job = {"id": uuid.uuid4().hex, "upload_id": upload_id, "game_id": game_id, "status": "queued",
                "stage": None, "progress": 0.0, "result": None, "error": None, "duplicate_of": None}
         with self.lock:
@@ -153,6 +153,14 @@ class Jobs:
             return any(j["status"] in ("queued", "running")
                        and ((upload_id and j["upload_id"] == upload_id) or (game_id and j["game_id"] == game_id))
                        for j in self.jobs.values())
+
+    def analysis_for(self, game_id: int) -> Optional[dict]:
+        """The queued or running analysis job for a game, if any."""
+        with self.lock:
+            for j in self.jobs.values():
+                if j["upload_id"] is None and j["game_id"] == game_id and j["status"] in ("queued", "running"):
+                    return dict(j)
+        return None
 
     def _set(self, job: dict, **kw) -> None:
         with self.lock:
@@ -197,9 +205,8 @@ class Jobs:
                     "video_url": video_link(settings()["token"], r.game_id),
                 }
                 shutil.rmtree(upload, ignore_errors=True)  # the merged copy is all we keep
-                self._set(job, game_id=r.game_id)
-                result["analysis"] = self._analyze(conn, job, r.game_id)
-                self._set(job, status="done", progress=1.0, result=result)
+                # Analysis is separate: started from the Analyze button (POST /api/games/{id}/analyze).
+                self._set(job, game_id=r.game_id, status="done", progress=1.0, result=result)
             except DuplicateError as e:
                 self._set(job, status="failed", error=str(e), duplicate_of=e.game["id"])
             except IngestError as e:
@@ -322,6 +329,10 @@ def create_app() -> FastAPI:
     def public_game(g: dict) -> dict:
         g = {k: v for k, v in g.items() if k not in ("path", "fingerprint")}  # no server paths
         g["video_url"] = video_link(token, g["id"]) if g["status"] == "ready" else None
+        g["analyzed"] = (db.analysis_dir() / f"{g['id']}.json").exists()
+        g["point_count"] = conn.execute("SELECT COUNT(*) FROM points WHERE game_id=?", (g["id"],)).fetchone()[0]
+        job = jobs.analysis_for(g["id"])
+        g["analysis"] = ({"status": job["status"], "progress": job["progress"]} if job else None)
         return g
 
     def game_or_404(game_id: int) -> dict:
@@ -357,8 +368,9 @@ def create_app() -> FastAPI:
             p["score_us"], p["score_them"] = us, them
         for sg in sugs:
             sg["team"] = teams["suggestions"].get(sg["id"])
-        return {"game": public_game(g), "points": points, "suggestions": sugs, "events": events,
-                "analyzing": jobs.active_for(game_id=game_id)}
+        pub = public_game(g)
+        return {"game": pub, "points": points, "suggestions": sugs, "events": events,
+                "analyzing": pub["analysis"] is not None, "analyzed": pub["analyzed"]}
 
     @app.get("/api/games/{game_id}/activity")
     def activity(game_id: int):
@@ -438,7 +450,7 @@ def create_app() -> FastAPI:
         if g["status"] != "ready":
             raise HTTPException(400, "Game isn't ready")
         if jobs.active_for(game_id=game_id):
-            raise HTTPException(409, "Already analyzing this game")
+            raise HTTPException(409, "This game is already being analyzed")
         return jobs.submit(None, None, game_id=game_id)
 
     @app.patch("/api/points/{point_id}")

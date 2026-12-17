@@ -106,7 +106,6 @@ async function waitForJob(jobId) {
   for (;;) {
     const j = await api("GET", `/api/jobs/${jobId}`);
     if (j.status === "queued") setProgress("Waiting for another game to finish processing", 0);
-    else if (j.status === "running" && j.stage === "analyzing") setProgress("Finding points and suggesting goals and turnovers", j.progress, `${Math.round(j.progress * 100)}%`);
     else if (j.status === "running") setProgress("Processing: checking, ordering and merging", j.progress, `${Math.round(j.progress * 100)}%`);
     else if (j.status === "done") return finished(j.result);
     else return failed(j);
@@ -127,15 +126,9 @@ function finished(r) {
       el("ol", {}, ...r.files.map((f) => el("li", {}, `${f.name} (${mins(f.duration)}${f.recorded ? ", recorded " + new Date(f.recorded).toLocaleString() : ""})`))));
   }
   const title = $("gameName").value || $("gameName").placeholder || "Game " + r.game_id;
-  const a = r.analysis || {};
-  if (a.error) parts.push(el("div", {}, a.error));
-  else if (a.points !== undefined) {
-    const sg = a.suggestions;
-    parts.push(el("div", {}, `Found ${a.points} points, with ${sg.goal} goals and ${sg.turnover} turnovers suggested.`));
-    for (const n of a.notes || []) parts.push(el("div", { class: "small" }, n));
-  }
+  parts.push(el("div", {}, "Next: analyze it to find the points. You can watch it now either way."));
   parts.push(el("div", { class: "row" },
-    el("a", { class: "button primary", href: `game.html?id=${r.game_id}` }, "Review points"),
+    el("button", { class: "primary", onclick: () => analyze(r.game_id) }, "Analyze"),
     el("button", { onclick: () => play(r.video_url, title) }, "Watch")));
   notice("ok", "Game added", ...parts);
   if (r.warnings.length) {
@@ -174,8 +167,33 @@ $("cancelBtn").addEventListener("click", async () => {
 $("fileList").addEventListener("click", (e) => { if (e.target.tagName === "BUTTON" && !busy) uploadId = null; });
 
 // ---------- games ----------
+let gamesTimer = null;
+
+async function analyze(gameId) {
+  try {
+    await api("POST", `/api/games/${gameId}/analyze`);
+  } catch (e) {
+    notice("err", "Couldn't start the analysis", el("div", {}, e.message));
+  }
+  loadGames();
+}
+
+function analysisCell(g) {
+  if (g.status !== "ready") return el("span", { class: "muted" }, "–");
+  if (g.analysis) {
+    const pct = Math.round((g.analysis.progress || 0) * 100);
+    return el("span", { class: "muted" }, g.analysis.status === "queued" ? "Waiting…" : `Analyzing ${pct}%`);
+  }
+  if (!g.analyzed) return el("button", { class: "primary", onclick: () => analyze(g.id) }, "Analyze");
+  return el("span", { class: "actions" },
+    el("span", {}, `${g.point_count} point${g.point_count === 1 ? "" : "s"}`),
+    el("button", { onclick: () => analyze(g.id), title: "Analyze again" }, "Redo"));
+}
+
 async function loadGames() {
   const games = await api("GET", "/api/games");
+  clearTimeout(gamesTimer);
+  if (games.some((g) => g.analysis)) gamesTimer = setTimeout(() => loadGames().catch(() => {}), 1500);
   $("noGames").hidden = games.length > 0;
   $("games").hidden = games.length === 0;
   $("games").tBodies[0].replaceChildren(...games.map((g) => el("tr", {},
@@ -184,6 +202,7 @@ async function loadGames() {
     el("td", {}, g.duration ? mins(g.duration) : "–"),
     el("td", {}, g.size ? mb(g.size) : "–"),
     el("td", {}, new Date(g.created.replace(" ", "T") + "Z").toLocaleDateString()),
+    el("td", {}, analysisCell(g)),
     el("td", {}, g.status === "ready" && g.video_url
       ? el("span", { class: "actions" },
           el("a", { class: "button", href: `game.html?id=${g.id}` }, "Open"),

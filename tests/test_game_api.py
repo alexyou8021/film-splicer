@@ -28,6 +28,18 @@ def game(tmp_path_factory):
                 break
             time.sleep(0.1)
         assert j["status"] == "done", j
+        gid = j["result"]["game_id"]
+        before = next(g for g in c.get("/api/games").json() if g["id"] == gid)
+        # analysis is a separate step, started on its own
+        a = c.post(f"/api/games/{gid}/analyze").json()
+        during = next(g for g in c.get("/api/games").json() if g["id"] == gid)
+        for _ in range(600):
+            a = c.get(f"/api/jobs/{a['id']}").json()
+            if a["status"] in ("done", "failed"):
+                break
+            time.sleep(0.1)
+        assert a["status"] == "done", a
+        j["analysis_job"], j["before"], j["during"] = a, before, during
         yield c, j, stages
     mp.undo()
 
@@ -36,11 +48,15 @@ def detail(c, gid):
     return c.get(f"/api/games/{gid}").json()
 
 
-def test_upload_runs_analysis(game):
+def test_upload_only_merges_and_analysis_is_separate(game):
     c, job, stages = game
-    a = job["result"]["analysis"]
+    assert "analysis" not in job["result"] and "analyzing" not in stages
+    assert job["before"]["analyzed"] is False and job["before"]["point_count"] == 0
+    assert job["during"]["analysis"] is not None
+    a = job["analysis_job"]["result"]["analysis"]
     assert a["points"] == 3 and a["suggestions"]["goal"] == 3 and a["suggestions"]["turnover"] == 3
-    assert "analyzing" in stages
+    g = next(g for g in c.get("/api/games").json() if g["id"] == job["result"]["game_id"])
+    assert g["analyzed"] is True and g["point_count"] == 3 and g["analysis"] is None
     assert len(c.get(f"/api/games/{job['result']['game_id']}/activity").json()["pan_x"]) > 100
 
 
