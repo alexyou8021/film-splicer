@@ -44,7 +44,7 @@ FAR_H = (8 / 720, 60 / 720)  # far players: this share of the frame height. Near
                              # the sideline and the subs; far away is the field, where the play is
 FAR_ACTIVE = 0.7        # far players' speed (5 s median) above this: play is on
 PER_TEAM = 7
-VERSION = 3
+VERSION = 4
 
 
 # ---------- detector ----------
@@ -376,21 +376,23 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
                    "still": None if np.isnan(v) else round(float(v), 2),
                    "speed": None if np.isnan(q) else round(float(q), 2)}
                   for tid, b, w, v, q in zip(row, st["boxes"], ws, s, sp)]
-        over = 0
+        over, all_ = 0, {}
         for k in "AB":
             mine = [p for p in people if p["on_field"] and p["team"] == k]
+            all_[k] = len(mine)          # before the cap: more than 7 hints at a crowd, not play
             if len(mine) > PER_TEAM:
                 over += len(mine) - PER_TEAM
                 # the stillest go first, then the smallest (farthest: other fields, the crowd)
                 mine.sort(key=lambda p: (-(p["still"] or 0), p["box"][3] - p["box"][1]))
                 for p in mine[:len(mine) - PER_TEAM]:
                     p.update(on_field=False, why="over 7", team=None)
-        extra.append(over)
+        extra.append((over, all_))
         samples.append({"t": st["t"], "people": people})
 
     n_sec = int(np.ceil(duration)) or 1
     keys = ("A", "B", "unknown", "off", "people", "extra", "moving", "speed", "fastest",
-            "A_moving", "A_still", "A_unsure", "B_moving", "B_still", "B_unsure", "far_speed")
+            "A_moving", "A_still", "A_unsure", "B_moving", "B_still", "B_unsure", "far_speed",
+            "A_all", "B_all")
     per_sec = {k: [[] for _ in range(n_sec)] for k in keys}
     size_h = steps[0].get("size", (720, 1280))[0] if steps else 720
     for smp, over in zip(samples, extra):
@@ -401,7 +403,8 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
             p["motion"] = motion_state(p, SPEED_MIN_H * size_h) if p["on_field"] else None
             if p["on_field"] and p["team"] in ("A", "B"):
                 c[f"{p['team']}_{p['motion'] or 'unsure'}"] += 1
-        c["people"], c["extra"] = len(smp["people"]), over
+        c["people"], c["extra"] = len(smp["people"]), over[0]
+        c["A_all"], c["B_all"] = over[1]["A"], over[1]["B"]
         # motion of the people on the field: how many are moving, their typical speed, and
         # the three fastest (cutters, the mark, someone chasing the disc)
         min_h = SPEED_MIN_H * size_h
@@ -453,12 +456,19 @@ def ratings(counts: dict) -> dict:
     A_motion, B_motion: share of the team's players on the field (of those near enough to
       tell) who are moving, 0 to 1;
     far_speed_5s: the far players' speed (3 fastest, body heights/s) as a 5 s median, the
-      steadier version of far_speed; above FAR_ACTIVE means play is on."""
+      steadier version of far_speed; above FAR_ACTIVE means play is on;
+    crowd: 1 where a team has more than 7 on the field (5 s median), a hint that play might
+      be stopped."""
     out = {}
     for k in "AB":
         out[f"{k}_motion"] = [None if m is None or (m + s_) == 0 else round(m / (m + s_), 2)
                               for m, s_ in zip(counts[f"{k}_moving"], counts[f"{k}_still"])]
     out["far_speed_5s"] = _median_5s(counts["far_speed"])
+    # more than 7 of a team on the field (5 s median): people walking on after a score,
+    # a crowd, a huddle. A hint that play might be stopped, not an answer.
+    most = [None if a is None and b is None else max(a or 0, b or 0)
+            for a, b in zip(counts.get("A_all", []), counts.get("B_all", []))]
+    out["crowd"] = [None if v is None else int(v > PER_TEAM) for v in _median_5s(most)]
     return out
 
 
@@ -509,7 +519,10 @@ def accuracy(counts: dict, points: list, edge: float = 3.0) -> dict:
         res[key][0] += right
         res[key][1] += 1
     pct = lambda r: round(100 * r[0] / r[1]) if r[1] else None
-    return {"in_points_right": pct(res["in_points"]), "in_points_seconds": res["in_points"][1],
+    crowd = counts.get("crowd") or []
+    flagged = [t for t, v in enumerate(crowd) if v and t < len(far) and not near_edge[t]]
+    res_crowd = [sum(1 for t in flagged if not inside[t]), len(flagged)]
+    return {"crowd_seconds": len(flagged), "crowd_outside": pct(res_crowd),"in_points_right": pct(res["in_points"]), "in_points_seconds": res["in_points"][1],
             "outside_right": pct(res["outside"]), "outside_seconds": res["outside"][1],
             "unmeasured": round(100 * res["unmeasured"] / res["seconds"]) if res["seconds"] else None,
             "points": len(points)}

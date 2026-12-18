@@ -66,6 +66,12 @@ def test_no_more_than_seven_a_side():
         for team in "AB":
             assert sum(1 for p in s["people"] if p["on_field"] and p["team"] == team) <= 7
     assert max(v for v in r["counts"]["extra"] if v is not None) == 2
+    # the count before the cap goes over 7, and that is flagged as a hint that play might be stopped
+    white_team = max("AB", key=lambda k: max(v for v in r["counts"][k + "_all"] if v is not None))
+    assert max(v for v in r["counts"][white_team + "_all"] if v is not None) == 9
+    assert 1 in r["counts"]["crowd"]
+    a = players.accuracy(r["counts"], [])
+    assert a["crowd_seconds"] > 0 and a["crowd_outside"] == 100   # no points: every flagged second is outside
 
 
 def test_crowd_changes():

@@ -417,7 +417,8 @@ def create_app() -> FastAPI:
         game_or_404(game_id)
         pl = load_players(game_id) or {}
         c = pl.get("counts", {})
-        out = {k: c.get(k, []) for k in ("A_motion", "B_motion", "far_speed", "far_speed_5s", "A", "B")}
+        out = {k: c.get(k, []) for k in ("A_motion", "B_motion", "far_speed", "far_speed_5s", "A", "B",
+                                         "A_all", "B_all", "crowd")}
         out.update(teams={k: (pl.get("teams") or {}).get(k) for k in "AB"}, far_active=FAR_ACTIVE)
         pts = [(p["start"], p["end"]) for p in db.get_points(conn, game_id)]
         out["accuracy"] = players_accuracy(c, pts) if c.get("far_speed_5s") else None

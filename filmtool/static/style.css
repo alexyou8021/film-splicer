@@ -78,3 +78,4 @@ label.inline { flex-direction: column; }
 .done { color: var(--accent); font-size: 13px; }
 .metric[hidden], .metric-chart[hidden] { display: none; }
 .metric-now .sw.jersey { width: 9px; height: 9px; border-radius: 50%; border: 1px solid #888; margin: 0 0 0 3px; }
+.metric-now .flag { color: #b3261e; font-weight: 600; }

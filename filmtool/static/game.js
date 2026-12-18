@@ -204,11 +204,38 @@ const METRICS = {
     title: "Player count",
     ready: () => !!ratings,
     missing: playersMissing,
-    chart: () => ({ max: 8, lines: [{ ys: ratings.A, color: teamColor("A") }, { ys: ratings.B, color: teamColor("B") }], guides: [7] }),
-    now: (i) => [swatch(teamColor("A")), "A", jersey("A"), ` ${fmt0(ratings.A[i])}`, "  ", swatch(teamColor("B")), "B", jersey("B"), ` ${fmt0(ratings.B[i])}`],
-    note: () => "Players of each team on the field in view (at most 7 a side, dashed). The camera rarely sees everyone.",
+    chart: () => {
+      const A = countSeries("A"), B = countSeries("B");
+      const top = Math.max(9, ...A.filter((v) => v !== null), ...B.filter((v) => v !== null)) + 1;
+      return { max: top, lines: [{ ys: A, color: teamColor("A") }, { ys: B, color: teamColor("B") }],
+               guides: [7], flags: ratings.crowd || [] };
+    },
+    now: (i) => {
+      const over = (ratings.crowd || [])[i] === 1;
+      return [swatch(teamColor("A")), "A", jersey("A"), ` ${fmt0(countSeries("A")[i])}`, "  ",
+              swatch(teamColor("B")), "B", jersey("B"), ` ${fmt0(countSeries("B")[i])}`,
+              over ? el("span", { class: "flag" }, " over 7: might be stopped") : ""];
+    },
+    note: () => crowdText(),
   },
 };
+
+// on-field players of a team, before the 7-a-side cap (older results only have the capped count)
+function countSeries(k) { return ratings[k + "_all"] && ratings[k + "_all"].length ? ratings[k + "_all"] : ratings[k]; }
+
+function crowdText() {
+  const what = "Players of each team on the field in view; the camera rarely sees everyone. "
+    + "More than 7 of a team (dashed line) for a few seconds is shaded red: a crowd walking on after a score, "
+    + "a huddle or a timeout, so play might be stopped. A hint, not an answer: sideline players at the field's edge "
+    + "can count too. ";
+  if (!ratings.crowd || !ratings.crowd.length)
+    return what + `This game was measured before counts could go over 7: run the players step again to see it.`;
+  const a = ratings.accuracy;
+  if (!a || !a.points) return what + "Mark or detect points to see how often the hint is right.";
+  if (!a.crowd_seconds) return what + "It never fired on this game.";
+  return what + `On this game it fired for ${a.crowd_seconds} s; ${a.crowd_outside}% of that was outside points `
+    + "(right), the rest during points.";
+}
 
 function accuracyText() {
   const a = ratings && ratings.accuracy;
@@ -278,6 +305,10 @@ function drawChart(c, spec, dur) {
   ctx.scale(dpr, dpr);
   const x = (t) => (t / dur) * w, top = 3, base = h - 2;
   const y = (v) => base - Math.max(0, Math.min(1, v / spec.max)) * (base - top);
+  if (spec.flags) {
+    ctx.fillStyle = "#fbe3e0";
+    spec.flags.forEach((v, i) => { if (v === 1) ctx.fillRect(x(i), top, x(i + 1) - x(i) + 0.5, base - top); });
+  }
   if (spec.band !== undefined && spec.areas) {
     ctx.fillStyle = "#eef8f1";
     spec.areas[0].ys.forEach((v, i) => { if (v !== null && v > spec.band) ctx.fillRect(x(i), top, x(i + 1) - x(i) + 0.5, base - top); });
