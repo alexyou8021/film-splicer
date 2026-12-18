@@ -307,6 +307,66 @@ def cmd_players(args):
             print(f"  {_clock(ch['t']):>7}  {ch['kind']} ({what})")
 
 
+def _testdata():
+    from . import testdata
+    try:
+        return testdata, testdata.manifest()
+    except testdata.TestDataError as e:
+        sys.exit(f"Error: {e}")
+
+
+def _fetch_all(testdata, videos):
+    paths = []
+    for v in videos:
+        have = testdata.cached(v)
+        if not have:
+            print(f"Downloading {v['file']} ({v['size'] / 1e6:.0f} MB)...", file=sys.stderr)
+        try:
+            paths.append(testdata.fetch(v, progress=lambda d, n: print(
+                f"\r  downloading... {d / n * 100:5.1f}%", end="", file=sys.stderr, flush=True)))
+        except testdata.TestDataError as e:
+            print(file=sys.stderr)
+            sys.exit(f"Error: {e}")
+        if not have:
+            print(file=sys.stderr)
+    return paths
+
+
+def cmd_testdata_list(args):
+    testdata, m = _testdata()
+    for g in m.get("games", []):
+        print(f"{g['id']}  {g.get('name', '')}  ({len(g['parts'])} parts)")
+    print()
+    for v in m.get("videos", []):
+        mark = "cached" if testdata.cached(v) else ""
+        print(f"{v['name']:<26} {int(v['duration']) // 60}:{int(v['duration']) % 60:02d}  "
+              f"{v['size'] / 1e6:5.0f} MB  {mark}")
+
+
+def cmd_testdata_fetch(args):
+    testdata, m = _testdata()
+    try:
+        videos = [v for n in args.names for v in testdata.find(m, n)]
+    except testdata.TestDataError as e:
+        sys.exit(f"Error: {e}")
+    for p in _fetch_all(testdata, videos):
+        print(p)
+
+
+def cmd_testdata_add(args):
+    testdata, m = _testdata()
+    try:
+        videos = testdata.find(m, args.name)
+    except testdata.TestDataError as e:
+        sys.exit(f"Error: {e}")
+    paths = _fetch_all(testdata, videos)
+    args.videos = [str(p) for p in paths]
+    args.name = args.game_name or testdata.game_name(m, args.name)
+    args.order = "given"
+    args.max_height, args.crf, args.preset = 1080, 23, "veryfast"
+    cmd_add(args)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="filmtool", description="Ultimate game film: points, tags, stats, clips")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -381,6 +441,18 @@ def main(argv=None):
     a.add_argument("game", type=int)
     a.add_argument("-o", "--output")
     a.set_defaults(func=cmd_stats_labels)
+
+    td = sub.add_parser("testdata", help="test videos from the splicertestdata repo (downloaded once, cached)")
+    ts = td.add_subparsers(dest="testdata_cmd", required=True)
+    ts.add_parser("list", help="list the test games and videos").set_defaults(func=cmd_testdata_list)
+    a = ts.add_parser("fetch", help="download test videos or a game's parts into data/testdata/")
+    a.add_argument("names", nargs="+", metavar="NAME", help="a video's name, or a game's id for all its parts")
+    a.set_defaults(func=cmd_testdata_fetch)
+    a = ts.add_parser("add", help="download a test game (or video) and add it as one game")
+    a.add_argument("name", metavar="NAME")
+    a.add_argument("--game-name", help="name for the game (default: the manifest's)")
+    a.add_argument("--allow-duplicate", action="store_true", help="add even if it was added before")
+    a.set_defaults(func=cmd_testdata_add)
 
     a = sub.add_parser("serve", help="run the upload website")
     a.add_argument("--host", default="127.0.0.1")

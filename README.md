@@ -285,6 +285,29 @@ If anything fails, including Ctrl+C, the game and any partial file are removed.
 For goals, `player` is the scorer and `player2` the assist. For drops, `player` is
 the receiver and `player2` the thrower.
 
+## Test videos
+
+Test footage lives in [splicertestdata](https://github.com/alexyou8021/splicertestdata):
+the videos are in its Releases, and its `manifest.json` lists each with its download
+link, size and SHA-256.
+
+```bash
+python -m filmtool testdata list
+```
+
+```bash
+python -m filmtool testdata fetch fruit-bowl-2023-part3
+```
+
+```bash
+python -m filmtool testdata add fruit-bowl-2023
+```
+
+`fetch` takes video names or a game id (all its parts). Downloads go to `data/testdata/`,
+are checked against the manifest, and aren't downloaded again. `add` joins a game's parts
+in order and adds them as one game. `FILMTOOL_TESTDATA_MANIFEST` points it at another
+manifest (a URL or a file).
+
 ## Development
 
 ```bash
