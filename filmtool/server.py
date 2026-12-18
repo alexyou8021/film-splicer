@@ -28,7 +28,7 @@ import json
 
 from . import db
 from .analyze import activity_at, analyze_game, find_players, load_activity, players_enabled, redetect
-from .players import FAR_ACTIVE, accuracy as players_accuracy, load as load_players, ratings_at
+from .players import FAR_ACTIVE, accuracy as players_accuracy, boxes as player_boxes, load as load_players, ratings_at
 from .points import evaluate
 from . import ultianalytics as ua
 from .ingest import DuplicateError, IngestError, ingest
@@ -529,6 +529,19 @@ def create_app() -> FastAPI:
         pts = [(p["start"], p["end"]) for p in db.get_points(conn, game_id)]
         out["accuracy"] = players_accuracy(c, pts) if c.get("far_speed_5s") else None
         return out
+
+    @app.get("/api/games/{game_id}/players/boxes")
+    def players_boxes(game_id: int):
+        """Every person found, about twice a second, for drawing boxes over the video."""
+        g = game_or_404(game_id)
+        r = load_players(game_id)
+        if r is None:
+            raise HTTPException(404, "Players haven't been found for this game yet: press Analyze")
+        # older results don't say what size the boxes are in: the scan's frames are at most
+        # 1280 wide, in the video's shape
+        fw = min(1280, g.get("width") or 1280) // 2 * 2
+        fh = int(round(fw * (g.get("height") or 720) / (g.get("width") or 1280) / 2)) * 2
+        return player_boxes(r, (fh, fw))
 
     @app.post("/api/games/{game_id}/detect")
     def detect(game_id: int, body: DetectIn):

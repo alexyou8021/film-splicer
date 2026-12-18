@@ -15,9 +15,13 @@
 <main class="wide">
   <div id="message" aria-live="polite"></div>
   <section class="card">
-    <video id="video" controls preload="metadata"></video>
+    <div class="video-wrap">
+      <video id="video" controls preload="metadata"></video>
+      <canvas id="boxes" class="boxes" hidden></canvas>
+    </div>
     <div class="metric-toggles small">
       <span class="muted">Show:</span>
+      <label title="Each person found, about twice a second: blue team A, orange team B, gray off the field"><input type="checkbox" id="showBoxes"> Player boxes</label>
       <label><input type="checkbox" data-metric="activity" checked> Activity</label>
       <label><input type="checkbox" data-metric="speed" checked> Speed</label>
       <label><input type="checkbox" data-metric="motion" checked> Motion</label>

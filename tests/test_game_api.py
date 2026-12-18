@@ -184,3 +184,15 @@ def test_analyze_also_finds_players(tmp_path, monkeypatch):
         a, _ = _analyze(c, gid)
         assert a["status"] == "done"                          # points are still good
         assert "out of memory" in detail(c, gid)["players_error"]
+
+
+def test_player_boxes_for_the_overlay(tmp_path, monkeypatch):
+    from filmtool import players
+    r = {"size": [720, 1280], "sample_fps": 2.0, "teams": {"A": [1, 2, 3]}, "samples": [
+        {"t": 0.0, "people": [
+            {"track": 4, "box": [640, 360, 704, 504], "on_field": True, "team": "A", "why": "", "motion": "moving"},
+            {"track": 9, "box": [0, 0, 128, 72], "on_field": False, "team": None, "why": "sideline", "motion": None}]}]}
+    b = players.boxes(r, (360, 640))
+    assert b["samples"] == [[0.0, [[0.5, 0.5, 0.55, 0.7, "A", "", 4, 1], [0.0, 0.0, 0.1, 0.1, None, "sideline", 9, 0]]]]
+    r.pop("size")                         # older results: the frame size the server works out
+    assert players.boxes(r, (720, 1280))["samples"][0][1][0][:4] == [0.5, 0.5, 0.55, 0.7]

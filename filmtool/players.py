@@ -55,7 +55,7 @@ SIDE_PURE = 0.75        # share of the known jerseys that are one team (a stack 
 SIDE_HOLD = 15.0        # s each side: a bench row lasts; a stack breaks up
 SIDE_SHARE = 0.5        # share of that time spent in a row
 SIDE_MIN_SEEN = 6
-VERSION = 6
+VERSION = 7
 
 
 # ---------- detector ----------
@@ -548,6 +548,7 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
 
     return {
         "version": VERSION, "sample_fps": sample_fps,
+        "size": list(steps[0].get("size", (720, 1280))) if steps else None,   # frame (h, w) the boxes are in
         "teams": {"A": lab_to_rgb(centers[0]) if centers is not None else None,
                   "B": lab_to_rgb(centers[1]) if centers is not None else None,
                   "distinct": round(distinct, 1)},
@@ -694,6 +695,22 @@ def crowd_changes(counts: dict, window: int = 8) -> list[dict]:
         if all(abs(e["t"] - k["t"]) > 10 or e["kind"] != k["kind"] for k in kept):
             kept.append(e)
     return sorted(kept, key=lambda e: e["t"])
+
+
+def boxes(result: dict, frame_hw: tuple[int, int]) -> dict:
+    """The boxes of every sample, compactly, as shares of the frame (0-1), for drawing over the
+    video: [t, [[x1, y1, x2, y2, team or None, why, track, moving], ...]] per sample."""
+    h, w = result.get("size") or frame_hw
+    out = []
+    for smp in result.get("samples", []):
+        people = []
+        for p in smp["people"]:
+            x1, y1, x2, y2 = p["box"]
+            people.append([round(x1 / w, 4), round(y1 / h, 4), round(x2 / w, 4), round(y2 / h, 4),
+                           p.get("team") if p.get("on_field") else None, p.get("why") or "",
+                           p.get("track"), 1 if p.get("motion") == "moving" else 0])
+        out.append([smp["t"], people])
+    return {"sample_fps": result.get("sample_fps"), "teams": result.get("teams", {}), "samples": out}
 
 
 def save(game_id: int, result: dict) -> Path:

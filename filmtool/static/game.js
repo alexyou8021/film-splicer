@@ -29,7 +29,7 @@ async function load() {
   render();
   $("reanalyze").textContent = data.analyzed ? "Analyze again" : "Analyze";
   $("reanalyze").disabled = data.analyzing;
-  if (wasAnalyzing && !data.analyzing) loadActivity();   // just finished: fetch the final results
+  if (wasAnalyzing && !data.analyzing) { loadActivity(); resetBoxes(); }   // just finished: fetch the final results
   wasAnalyzing = data.analyzing;
   if (data.analyzing) {
     const a = data.game.analysis || {};
@@ -373,3 +373,114 @@ $("reanalyze").addEventListener("click", () => act(async () => {
 }));
 
 load().then(loadActivity).catch((e) => message("err", e.message));
+
+// ---------- player boxes over the video ----------
+// Drawn from the players results (about 2 samples a second), moved smoothly between samples by
+// following each person's track. Team A blue, team B orange (thick when moving), off the field
+// gray with the reason. Not shown in the browser's full-screen mode.
+const BOXES_KEY = "filmtool.boxes";
+const boxCanvas = $("boxes");
+let boxData = null, boxLoading = false, boxFrame = null;
+const OFF_SHORT = { "beside the camera": "near", "far edge": "far", "standing still": "still",
+                    "over 7": "8+", "sideline": "side" };
+
+async function loadBoxes() {
+  if (boxData || boxLoading) return;
+  boxLoading = true;
+  try {
+    boxData = await api("GET", `/api/games/${gameId}/players/boxes`);
+  } catch (e) {
+    boxData = null;
+    message("warn", e.message.includes("Analyze") ? e.message : "Couldn't load the player boxes: " + e.message);
+    $("showBoxes").checked = false;
+    localStorage.setItem(BOXES_KEY, "0");
+    boxCanvas.hidden = true;
+  } finally { boxLoading = false; }
+  drawBoxes();
+}
+
+function resetBoxes() {
+  boxData = null;
+  if ($("showBoxes").checked) loadBoxes();
+}
+
+function sampleAt(t) {
+  // index of the last sample at or before t (samples are evenly spaced)
+  const s = boxData.samples;
+  if (!s.length) return -1;
+  const step = s.length > 1 ? s[1][0] - s[0][0] : 0.5;
+  let i = Math.max(0, Math.min(s.length - 1, Math.floor((t - s[0][0]) / step)));
+  while (i > 0 && s[i][0] > t) i--;
+  while (i < s.length - 1 && s[i + 1][0] <= t) i++;
+  return i;
+}
+
+function drawBoxes() {
+  const on = $("showBoxes").checked && boxData;
+  boxCanvas.hidden = !on;
+  if (!on) return;
+  // the picture inside the video element (letterboxed to keep its shape)
+  const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+  const ew = video.clientWidth, eh = video.clientHeight;
+  const scale = Math.min(ew / vw, eh / vh), pw = vw * scale, ph = vh * scale;
+  const ox = (ew - pw) / 2, oy = (eh - ph) / 2;
+  const dpr = window.devicePixelRatio || 1;
+  if (boxCanvas.width !== Math.round(ew * dpr) || boxCanvas.height !== Math.round(eh * dpr)) {
+    boxCanvas.width = Math.round(ew * dpr); boxCanvas.height = Math.round(eh * dpr);
+    boxCanvas.style.width = ew + "px"; boxCanvas.style.height = eh + "px";
+  }
+  const ctx = boxCanvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, ew, eh);
+  const t = video.currentTime || 0;
+  const i = sampleAt(t);
+  if (i < 0) return;
+  const [t0, a] = boxData.samples[i];
+  const next = boxData.samples[i + 1];
+  // blend towards the next sample, person by person (same track)
+  const f = next && next[0] > t0 ? Math.max(0, Math.min(1, (t - t0) / (next[0] - t0))) : 0;
+  const later = new Map(next ? next[1].map((p) => [p[6], p]) : []);
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.textBaseline = "bottom";
+  for (const p of a) {
+    const q = later.get(p[6]);
+    const lerp = (k) => (q ? p[k] + (q[k] - p[k]) * f : p[k]);
+    const x1 = ox + lerp(0) * pw, y1 = oy + lerp(1) * ph, x2 = ox + lerp(2) * pw, y2 = oy + lerp(3) * ph;
+    const team = p[4], why = p[5], moving = p[7];
+    let color, label;
+    if (team === "A") { color = "#2f6fd6"; label = "A"; }
+    else if (team === "B") { color = "#e07b22"; label = "B"; }
+    else if (!why) { color = "#ffffff"; label = "?"; }     // on the field, team unsure
+    else { color = "rgba(200,200,200,0.8)"; label = OFF_SHORT[why] || "off"; }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = team && moving ? 2.5 : 1.2;
+    ctx.setLineDash(why ? [3, 3] : []);
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    if (y2 - y1 > 14) {
+      ctx.setLineDash([]);
+      const w = ctx.measureText(label).width + 4;
+      ctx.fillStyle = "rgba(0,0,0,0.55)";
+      ctx.fillRect(x1, y1 - 13, w, 13);
+      ctx.fillStyle = color;
+      ctx.fillText(label, x1 + 2, y1 - 1);
+    }
+  }
+}
+
+function boxLoop() {
+  drawBoxes();
+  if (!video.paused && $("showBoxes").checked) boxFrame = requestAnimationFrame(boxLoop);
+  else boxFrame = null;
+}
+function startBoxLoop() { if (!boxFrame) boxFrame = requestAnimationFrame(boxLoop); }
+
+$("showBoxes").checked = localStorage.getItem(BOXES_KEY) === "1";
+$("showBoxes").addEventListener("change", () => {
+  localStorage.setItem(BOXES_KEY, $("showBoxes").checked ? "1" : "0");
+  if ($("showBoxes").checked) { loadBoxes(); startBoxLoop(); } else drawBoxes();
+});
+video.addEventListener("play", startBoxLoop);
+video.addEventListener("seeked", drawBoxes);
+video.addEventListener("loadedmetadata", drawBoxes);
+window.addEventListener("resize", drawBoxes);
+if ($("showBoxes").checked) loadBoxes();

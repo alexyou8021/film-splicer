@@ -108,6 +108,12 @@ game on a 4-core machine, about 40 s for a 1-minute clip, and hours for a full g
 Render's free plan. Set `FILMTOOL_PLAYERS=0` on a server to leave it out of Analyze. A
 result from the current version is reused on "Analyze again".
 
+On the game page, **Player boxes** draws everyone found over the video as it plays (team A
+blue, team B orange, thicker when moving; off the field dashed gray with the reason:
+near, far, still, side, 8+; `?` is on the field with the team unsure). Boxes glide between
+the twice-a-second samples by following each person's track. They aren't shown in the
+browser's full-screen mode.
+
 About twice a second it finds people (YOLOX, an off-the-shelf detector; the model is
 downloaded on first use), follows them, sorts them into two teams by jersey color, and
 counts how many of each team are on the field in view. Someone counts as off the field if:

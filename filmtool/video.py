@@ -129,7 +129,9 @@ def iter_frames_bgr(path: str, sample_fps: float = 2.0, max_width: int = 1280) -
     height = max(2, int(round(width * meta["display_height"] / meta["display_width"] / 2)) * 2)
     cmd = [
         "ffmpeg", "-v", "error", "-i", path,
-        "-vf", f"fps={sample_fps},scale={width}:{height}",
+        # round=up: frame i is the one shown at i / sample_fps (the default picks one about
+        # 0.2 s later, which puts boxes drawn over the video behind the players in a pan)
+        "-vf", f"fps={sample_fps}:round=up,scale={width}:{height}",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
     ]
     frame_bytes = width * height * 3
