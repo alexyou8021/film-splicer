@@ -132,11 +132,12 @@ rating once `players` has run (and at `/api/games/{id}/activity/at` and `/rating
 
 - **team A / team B in motion**: the share of that team's on-field players who are moving,
   0 to 1, out of those near enough to tell (so mostly the near half of the field).
-- **player count**: each team's players on the field in view who moved in the last or next
-  3 seconds (people standing still at the field's edge don't count), with no cap at 7. More
+- **player count**: each team's players on the field in view who covered at least 2 body
+  heights of ground within 5 seconds either side (people standing at the field's edge don't
+  count, and neither does the wobble of a far-away detection box), with no cap at 7. More
   than 7 of a team for a few seconds is shaded as a hint that play might be stopped (a crowd
   walking on after a score). On the test footage it still fires during play, mostly because
-  spectators at the far edge are counted: their tiny boxes wobble enough to look like motion.
+  people walking along the sideline are counted too.
 - **far players' speed**: the three fastest of the far players (1-8% of the frame height),
   body heights per second, as a 5 s median. Over 0.7 means play is on. Near the camera stand
   subs and the sideline; far away is the field. On one test clip this told active from

@@ -38,14 +38,15 @@ STILL_WINDOW = 20.0     # s each side: a stack can hold for 20-30 s; spectators 
 STILL_RADIUS = 0.4      # body heights: "the same spot"
 STILL_SHARE = 0.85      # share of that time spent on the spot
 MOVING = 0.6            # body heights per second: faster than this is moving (a brisk walk and up)
-RECENT = 3.0            # s: a player counts as on the field if they moved within this long
+TRAVEL = 2.0            # body heights covered within +-TRAVEL_WINDOW s: counts towards the player count
+TRAVEL_WINDOW = 5.0     # (box wobble stays well under a body height; players cover ground)
 SPEED_MIN_H = 30 / 720  # share of frame height: smaller people's speeds are mostly box jitter
 CALM = 0.6              # the 3 fastest averaging under this (body heights/s) for 5 s: nobody is running
 FAR_H = (8 / 720, 60 / 720)  # far players: this share of the frame height. Near the camera stand
                              # the sideline and the subs; far away is the field, where the play is
 FAR_ACTIVE = 0.7        # far players' speed (5 s median) above this: play is on
 PER_TEAM = 7
-VERSION = 4
+VERSION = 5
 
 
 # ---------- detector ----------
@@ -317,6 +318,28 @@ def speeds(steps: list[dict], ids: list[list[int]], span: float = 1.0) -> list[n
     return out
 
 
+def travels(steps: list[dict], ids: list[list[int]], window: float = TRAVEL_WINDOW) -> list[np.ndarray]:
+    """How much ground each person covers within +-window seconds, in body heights: the size of
+    the area their feet move over (camera movement taken out). Box wobble stays well under a
+    body height however long it goes on; a player cutting, marking or chasing covers several."""
+    pos: dict[int, list] = {}
+    for st, row in zip(steps, ids):
+        for tid, b in zip(row, st["boxes"]):
+            pos.setdefault(tid, []).append((st["t"], (b[0] + b[2]) / 2 - st["cam"][0], b[3] - st["cam"][1],
+                                            b[3] - b[1]))
+    pos = {k: np.array(v) for k, v in pos.items()}
+    out = []
+    for st, row in zip(steps, ids):
+        v = np.zeros(len(row))
+        for k, tid in enumerate(row):
+            tr = pos[tid]
+            near = tr[np.abs(tr[:, 0] - st["t"]) <= window + 1e-6]
+            if len(near) >= 2:
+                v[k] = np.hypot(np.ptp(near[:, 1]), np.ptp(near[:, 2])) / np.median(near[:, 3])
+        out.append(v)
+    return out
+
+
 def motion_state(person: dict, min_h: float) -> Optional[str]:
     """"moving" (faster than a brisk walk), "still", or None when we can't tell: the person is
     too small for their speed to be measured (box wobble), or wasn't followed long enough."""
@@ -339,19 +362,15 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
     still = stillness(steps)
     lines = fieldlines.field_lines(steps)
     speed = speeds(steps, ids)
-    # when each track was moving: a player only counts towards their team's on-field count if
-    # they moved in the last few seconds or the next few (a stack or a mark stands still briefly;
-    # sideline players at the field's edge stand for long)
-    moving_at: dict[int, list] = {}
-    for st, row, sp in zip(steps, ids, speed):
-        for tid, q in zip(row, sp):
-            if not np.isnan(q) and q > MOVING:
-                moving_at.setdefault(tid, []).append(st["t"])
+    travel = travels(steps, ids)
 
-    def in_motion(tid, t):
-        return any(abs(m - t) <= RECENT for m in moving_at.get(tid, ()))
+    def in_motion(k_step, k_person):
+        return travel[k_step][k_person] >= TRAVEL
 
-    # who is off the field: beside the camera, at the far edge, or standing still for a long time
+    # who is off the field: beside the camera, at the far edge, or standing still for a long time.
+    # (Letting people at the far edge back in when they cover ground was tried: it found the far
+    # players the grass edge cut off, but also let in people walking on the next field, so
+    # stoppages read as play.)
     why = []
     for st, s_ in zip(steps, still):
         why.append([w or ("standing still" if v >= STILL_SHARE else "") for w, v in zip(st["why"], s_)])
@@ -382,17 +401,17 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
     # movement are bystanders. How many extras there were is kept: a crowd walking on or
     # off is a sign that a point just ended or is about to start.
     samples, extra = [], []
-    for st, row, ws, s, sp in zip(steps, ids, why, still, speed):
-        people = [{"track": tid, "box": b.round(1).tolist(), "on_field": not w, "why": w,
+    for k_step, (st, row, ws, s, sp) in enumerate(zip(steps, ids, why, still, speed)):
+        people = [{"_j": j, "track": tid, "box": b.round(1).tolist(), "on_field": not w, "why": w,
                    "team": teams.get(tid) if not w else None,
                    "still": None if np.isnan(v) else round(float(v), 2),
                    "speed": None if np.isnan(q) else round(float(q), 2)}
-                  for tid, b, w, v, q in zip(row, st["boxes"], ws, s, sp)]
+                  for j, (tid, b, w, v, q) in enumerate(zip(row, st["boxes"], ws, s, sp))]
         over, all_ = 0, {}
         for k in "AB":
             mine = [p for p in people if p["on_field"] and p["team"] == k]
             # before the cap, and only players in motion: more than 7 hints at a crowd, not play
-            all_[k] = sum(1 for p in mine if in_motion(p["track"], st["t"]))
+            all_[k] = sum(1 for p in mine if in_motion(k_step, p["_j"]))
             if len(mine) > PER_TEAM:
                 over += len(mine) - PER_TEAM
                 # the stillest go first, then the smallest (farthest: other fields, the crowd)
@@ -400,6 +419,8 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
                 for p in mine[:len(mine) - PER_TEAM]:
                     p.update(on_field=False, why="over 7", team=None)
         extra.append((over, all_))
+        for p in people:
+            p.pop("_j")
         samples.append({"t": st["t"], "people": people})
 
     n_sec = int(np.ceil(duration)) or 1

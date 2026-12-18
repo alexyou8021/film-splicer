@@ -57,7 +57,7 @@ def test_no_more_than_seven_a_side():
     def at(i):
         # 9 white and 7 red people, each running back and forth in their own lane (a brisk walk
         # to a jog), in two rows so the lanes are far enough apart to follow everyone
-        dx = 45 * np.sin(0.8 * i)
+        dx = 70 * np.sin(0.8 * i)
         return [(40 + 140 * (k % 8) + dx, 250 + 150 * (k // 8), 70 + 140 * (k % 8) + dx, 310 + 150 * (k // 8))
                 for k in range(16)]
     steps = _steps(at, n=40)
