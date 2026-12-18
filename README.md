@@ -199,6 +199,33 @@ files, uploading straight to cloud storage (such as R2) is the next step.
 .venv/bin/python -m filmtool add path/to/game.mp4 --name "vs. Rival, Regionals R2"
 ```
 
+`add` also takes http(s) URLs. They're downloaded to `data/downloads/` first and
+reused if you add the same URL again.
+
+## Test videos
+
+Real game footage for trying the tool lives in
+[splicertestdata](https://github.com/alexyou8021/splicertestdata): the videos are
+attached to its releases, and its `manifest.json` lists each one's URL, size and
+SHA-256.
+
+```bash
+.venv/bin/python -m filmtool testdata list
+```
+
+```bash
+.venv/bin/python -m filmtool testdata fetch fruit-bowl-2023-sample
+```
+
+```bash
+.venv/bin/python -m filmtool testdata add fruit-bowl-2023
+```
+
+`fetch` downloads videos (or every part of a game) into `data/testdata/`, checks
+them against the manifest and skips ones already there. `add` fetches a game's
+parts and adds them, joined in order, as one game. To use another manifest, set
+`FILMTOOL_TESTDATA_MANIFEST` to its URL or a local path.
+
 Several files from one recording (a camera that splits long videos, or two
 halves) are joined into one game:
 

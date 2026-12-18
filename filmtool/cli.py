@@ -19,13 +19,44 @@ def _progress(frac: float) -> None:
     print(f"\r  processing... {frac * 100:5.1f}%", end="", file=sys.stderr, flush=True)
 
 
+def _download_progress(label: str):
+    def show(done: int, total):
+        of = f" of {total / 1e6:.0f}" if total else ""
+        print(f"\r  downloading {label}... {done / 1e6:.0f}{of} MB", end="", file=sys.stderr, flush=True)
+    return show
+
+
+def _fetch_urls(videos: list[str]) -> tuple[list[str], list[str] | None]:
+    """Download any URLs among videos. Returns (local paths, names to record or None)."""
+    from .remote import FetchError, fetch_url, is_url
+    if not any(is_url(v) for v in videos):
+        return videos, None
+    paths = []
+    for v in videos:
+        if not is_url(v):
+            paths.append(v)
+            continue
+        try:
+            paths.append(str(fetch_url(v, progress=_download_progress(os.path.basename(v)))))
+        except FetchError as e:
+            print(file=sys.stderr)
+            sys.exit(f"Error: {e}")
+        print(file=sys.stderr)
+    return paths, [v if is_url(v) else os.path.abspath(v) for v in videos]
+
+
 def cmd_add(args):
+    paths, names = _fetch_urls(args.videos)
+    _add(paths, args, source_names=names)
+
+
+def _add(paths: list[str], args, source_names=None):
     conn = db.connect()
-    print(f"Adding {len(args.videos)} file{'s' if len(args.videos) > 1 else ''}...", file=sys.stderr)
+    print(f"Adding {len(paths)} file{'s' if len(paths) > 1 else ''}...", file=sys.stderr)
     try:
-        r = ingest(conn, args.videos, name=args.name, max_height=args.max_height,
+        r = ingest(conn, paths, name=args.name, max_height=args.max_height,
                    allow_duplicate=args.allow_duplicate, crf=args.crf, preset=args.preset,
-                   order=args.order, progress=_progress)
+                   order=args.order, source_names=source_names, progress=_progress)
     except DuplicateError as e:
         print(file=sys.stderr)
         sys.exit(f"Error: {e} Use --allow-duplicate to add it again.")
@@ -35,7 +66,7 @@ def cmd_add(args):
     print(file=sys.stderr)
     how = {
         "remux": "rewrapped without re-encoding",
-        "concat": f"joined {len(args.videos)} files without re-encoding",
+        "concat": f"joined {len(paths)} files without re-encoding",
         "transcode": "re-encoded to H.264 (" + "; ".join(r.reasons) + ")",
     }[r.method]
     m = r.meta
@@ -307,6 +338,70 @@ def cmd_players(args):
             print(f"  {_clock(ch['t']):>7}  {ch['kind']} ({what})")
 
 
+def _manifest():
+    from .remote import FetchError, load_manifest
+    try:
+        return load_manifest()
+    except FetchError as e:
+        sys.exit(f"Error: {e}")
+
+
+def _resolve(m, names):
+    from .remote import FetchError, resolve
+    try:
+        return resolve(m, names)
+    except FetchError as e:
+        sys.exit(f"Error: {e}")
+
+
+def _fetch_all(videos) -> list[str]:
+    from .remote import FetchError, fetch_video, is_cached
+    paths = []
+    for v in videos:
+        cached = is_cached(v)
+        try:
+            p = fetch_video(v, progress=_download_progress(v["name"]))
+        except FetchError as e:
+            print(file=sys.stderr)
+            sys.exit(f"Error: {e}")
+        if not cached:
+            print(file=sys.stderr)
+        paths.append(str(p))
+    return paths
+
+
+def cmd_testdata_list(args):
+    from .remote import is_cached, manifest_source
+    m = _manifest()
+    print(f"Test videos from {manifest_source()}")
+    for g in m.get("games", []):
+        parts = _resolve(m, [g["id"]])
+        total = sum(v["duration"] for v in parts)
+        print(f"  game {g['id']}: {g['name']} ({len(parts)} parts, {total / 60:.1f} min)")
+    for v in m["videos"]:
+        what = v.get("description") or (f"part {v['part']} of {v['game']}" if v.get("game") else "")
+        mark = "  [downloaded]" if is_cached(v) else ""
+        print(f"  {v['name']:<28} {v['duration'] / 60:4.1f} min  {v['size'] / 1e6:4.0f} MB  {what}{mark}")
+
+
+def cmd_testdata_fetch(args):
+    m = _manifest()
+    videos = _resolve(m, args.names or [v["name"] for v in m["videos"]])
+    for p in _fetch_all(videos):
+        print(p)
+
+
+def cmd_testdata_add(args):
+    m = _manifest()
+    videos = _resolve(m, [args.name_or_game])
+    games = {g["id"]: g for g in m.get("games", [])}
+    if args.name is None:
+        g = games.get(args.name_or_game)
+        args.name = g["name"] if g else args.name_or_game
+    paths = _fetch_all(videos)
+    _add(paths, args, source_names=[v["url"] for v in videos])
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="filmtool", description="Ultimate game film: points, tags, stats, clips")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -314,7 +409,7 @@ def main(argv=None):
     sub.add_parser("init", help="create the database").set_defaults(func=cmd_init)
 
     a = sub.add_parser("add", help="add a game from a video, or several chunks of one recording in order")
-    a.add_argument("videos", nargs="+", metavar="VIDEO")
+    a.add_argument("videos", nargs="+", metavar="VIDEO", help="video files or http(s) URLs")
     a.add_argument("--name")
     a.add_argument("--max-height", type=int, default=1080, help="re-encode anything taller (default 1080)")
     a.add_argument("--order", choices=["auto", "time", "name", "given"], default="auto",
@@ -323,6 +418,21 @@ def main(argv=None):
     a.add_argument("--crf", type=int, default=23, help="H.264 quality when re-encoding, lower is better (default 23)")
     a.add_argument("--preset", default="veryfast", help="x264 speed preset when re-encoding (default veryfast)")
     a.set_defaults(func=cmd_add)
+
+    td = sub.add_parser("testdata", help="shared test videos from the splicertestdata repo")
+    ts = td.add_subparsers(dest="testdata_cmd", required=True)
+    ts.add_parser("list", help="list the test videos and games").set_defaults(func=cmd_testdata_list)
+    a = ts.add_parser("fetch", help="download test videos (or every part of a game) into data/testdata")
+    a.add_argument("names", nargs="*", metavar="NAME", help="video names or game ids (default: all)")
+    a.set_defaults(func=cmd_testdata_fetch)
+    a = ts.add_parser("add", help="download a test video or game and add it as one game")
+    a.add_argument("name_or_game", metavar="NAME")
+    a.add_argument("--name", help="game name (default: the manifest's)")
+    a.add_argument("--max-height", type=int, default=1080)
+    a.add_argument("--allow-duplicate", action="store_true")
+    a.add_argument("--crf", type=int, default=23)
+    a.add_argument("--preset", default="veryfast")
+    a.set_defaults(func=cmd_testdata_add, order="given")
 
     sub.add_parser("list", help="list games").set_defaults(func=cmd_list)
 
