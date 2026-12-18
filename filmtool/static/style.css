@@ -84,3 +84,4 @@ label.inline { flex-direction: column; }
 .video-wrap video { display: block; }
 .boxes { position: absolute; left: 0; top: 0; pointer-events: none; }
 .boxes[hidden] { display: none; }
+#storage.warn { color: var(--warn); font-weight: 600; }

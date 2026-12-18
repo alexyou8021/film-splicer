@@ -5,7 +5,7 @@ import json
 import os
 from typing import Callable, Optional
 
-from . import db
+from . import db, storage
 from .activity import VERSION, activity_score, compute_activity
 from .points import detect_points
 from .suggest import suggest
@@ -19,7 +19,7 @@ def _cache(game_id: int):
 
 def load_activity(game_id: int) -> Optional[dict]:
     p = _cache(game_id)
-    return json.loads(p.read_text()) if p.exists() else None
+    return json.loads(p.read_text()) if storage.ensure_local(p) else None
 
 
 def analyze_game(conn, game_id: int, recompute: bool = False,
@@ -36,7 +36,10 @@ def analyze_game(conn, game_id: int, recompute: bool = False,
     if activity is not None and activity.get("version") != VERSION:
         activity = None  # measured by an older version: measure again
     if activity is None:
-        activity = compute_activity(g["path"], progress=progress)
+        video = storage.local_video(g)
+        if not video:
+            raise ValueError(f"Game {game_id}'s video file is missing")
+        activity = compute_activity(video, progress=progress)
     return detect_and_save(conn, game_id, activity, **settings)
 
 
@@ -60,6 +63,7 @@ def detect_and_save(conn, game_id: int, activity: dict, **settings) -> dict:
         auto_points=det.points,
     )
     _cache(game_id).write_text(json.dumps(activity))
+    storage.saved(_cache(game_id))
     counts = {t: sum(1 for s in suggestions if s.type == t) for t in ("pull", "turnover", "goal")}
     return {"points": len(det.points), "suggestions": counts, "notes": notes, "settings": used}
 
@@ -78,7 +82,10 @@ def find_players(conn, game_id: int, recompute: bool = False,
     if old is not None and old.get("version") == players.VERSION:
         return {"reused": True}
     g = db.get_game(conn, game_id)
-    r = players.analyze_players(g["path"], progress=progress)
+    video = storage.local_video(g)
+    if not video:
+        raise ValueError(f"Game {game_id}'s video file is missing")
+    r = players.analyze_players(video, progress=progress)
     players.save(game_id, r)
     return {"reused": False, "samples": len(r["samples"])}
 

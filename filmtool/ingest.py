@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import db
+from . import db, storage
 from .video import ProbeError, probe
 
 BROWSER_PIX_FMTS = {"yuv420p", "yuvj420p"}
@@ -291,6 +291,13 @@ def ingest(conn, paths: list[str], name: Optional[str] = None, max_height: int =
             os.unlink(lf.name)
         os.replace(tmp, out)
         meta = probe(str(out))
+        b = storage.bucket()
+        if b:
+            try:
+                b.check_room(out.stat().st_size)
+                storage.saved(out)
+            except storage.StorageError as e:
+                raise IngestError(str(e)) from e
         starts, t = [], 0.0
         for m in metas[:-1]:
             t += m["duration"]
@@ -304,5 +311,9 @@ def ingest(conn, paths: list[str], name: Optional[str] = None, max_height: int =
         for f in (tmp, out):
             if f.exists():
                 f.unlink()
+        try:
+            storage.removed(out)   # in case it was uploaded before the failure
+        except storage.StorageError:
+            pass
         raise
     return IngestResult(game_id, method, reasons, warnings, meta, metas, paths, order_reason, labels)

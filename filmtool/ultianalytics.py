@@ -29,7 +29,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import db
+from . import db, storage
 
 BASE = "https://www.ultianalytics.com/rest/view"
 APPLE_EPOCH = 978307200  # 2001-01-01 UTC in Unix seconds
@@ -214,15 +214,16 @@ def _path(game_id: int) -> Path:
 
 def load(game_id: int) -> Optional[dict]:
     p = _path(game_id)
-    return json.loads(p.read_text()) if p.exists() else None
+    return json.loads(p.read_text()) if storage.ensure_local(p) else None
 
 
 def save(game_id: int, data: dict) -> None:
     _path(game_id).write_text(json.dumps(data))
+    storage.saved(_path(game_id))
 
 
 def delete(game_id: int) -> None:
-    _path(game_id).unlink(missing_ok=True)
+    storage.removed(_path(game_id))
 
 
 def reference_points(conn, game: dict) -> tuple[list[tuple[float, float]], str]:

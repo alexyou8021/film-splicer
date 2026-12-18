@@ -15,18 +15,19 @@ import shutil
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import json
 
-from . import db
+from . import db, storage
 from .analyze import activity_at, analyze_game, find_players, load_activity, players_enabled, redetect
 from .players import FAR_ACTIVE, accuracy as players_accuracy, boxes as player_boxes, load as load_players, ratings_at
 from .points import evaluate
@@ -93,6 +94,11 @@ def staged_files(upload: Path) -> tuple[list[str], list[str]]:
             paths.append(str(files[0]))
             names.append(files[0].name)
     return paths, names
+
+
+def staged_bytes() -> int:
+    """Bytes of uploads waiting on this server (they'll go to cloud storage once merged)."""
+    return sum(f.stat().st_size for f in uploads_dir().rglob("*") if f.is_file())
 
 
 def clear_stale_uploads(max_age: float = STALE_UPLOAD_SECONDS) -> None:
@@ -235,6 +241,7 @@ class Jobs:
                               error=analysis.get("error"), result={"analysis": analysis}, progress=1.0)
                 finally:
                     conn.close()
+                    storage.db_changed()
                 continue
             upload = uploads_dir() / job["upload_id"]
             try:
@@ -255,6 +262,7 @@ class Jobs:
                 self._set(job, status="failed", error=f"Unexpected error: {e}")
             finally:
                 conn.close()
+                storage.db_changed()
 
 
     def _import_test_video(self, conn, job: dict, req: Optional[IngestRequest]) -> None:
@@ -309,7 +317,15 @@ def ingest_result(r) -> dict:
 def create_app() -> FastAPI:
     cfg = settings()
     token = cfg["token"]
-    app = FastAPI(title="filmtool")
+    storage.restore_db()     # a fresh server (e.g. after a restart) gets the database back
+    storage.start_backups()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        storage.stop_backups()   # last backup before shutting down
+
+    app = FastAPI(title="filmtool", lifespan=lifespan)
     conn = db.connect()
     jobs = Jobs()
     # test videos to have on hand after every restart (a free host's disk starts empty)
@@ -326,6 +342,13 @@ def create_app() -> FastAPI:
             if not hmac.compare_digest(given.encode(), f"Bearer {token}".encode()):
                 return JSONResponse({"detail": "Access token missing or wrong"}, status_code=401)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def note_changes(request: Request, call_next):
+        response = await call_next(request)
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and response.status_code < 400:
+            storage.db_changed()   # back the database up soon
+        return response
 
     if cfg["origins"]:
         # Added after the token check so it wraps it: error responses carry CORS headers too.
@@ -358,6 +381,15 @@ def create_app() -> FastAPI:
             raise HTTPException(400, f"At most {MAX_FILES} files per game")
         if jobs.active_for(upload_id):
             raise HTTPException(409, "This upload is already being processed")
+        b = storage.bucket()
+        declared = int(request.headers.get("content-length") or 0)
+        if b and declared:
+            try:
+                b.check_room(declared, reserved=staged_bytes())
+            except storage.StorageFull as e:
+                raise HTTPException(507, str(e))
+            except storage.StorageError as e:
+                raise HTTPException(502, str(e))
         slot = upload / str(index)
         if slot.exists():
             shutil.rmtree(slot)  # re-sending a file replaces it
@@ -442,14 +474,45 @@ def create_app() -> FastAPI:
             if not good or expires < time.time():
                 raise HTTPException(403, "Video link expired or invalid. Reload the page.")
         g = db.get_game(conn, game_id)
-        if not g or g["status"] != "ready" or not os.path.isfile(g["path"]):
+        if not g or g["status"] != "ready":
             raise HTTPException(404, "Video not found")
-        return FileResponse(g["path"], media_type="video/mp4")  # handles Range for seeking
+        b = storage.bucket()
+        if b:   # the browser streams it straight from cloud storage, with a temporary link
+            return RedirectResponse(b.link(f"videos/{game_id}.mp4", VIDEO_LINK_SECONDS), status_code=307)
+        path = storage.local_video(g)
+        if not path:
+            raise HTTPException(404, "Video not found")
+        return FileResponse(path, media_type="video/mp4")  # handles Range for seeking
+
+    @app.delete("/api/games/{game_id}")
+    def delete_game(game_id: int):
+        """Delete a game, its video and analysis, here and in cloud storage."""
+        game_or_404(game_id)
+        if jobs.active_for(game_id=game_id):
+            raise HTTPException(409, "This game is being analyzed")
+        try:
+            storage.delete_game(conn, game_id)
+        except storage.StorageError as e:
+            raise HTTPException(502, str(e))
+        return {"ok": True}
+
+    @app.get("/api/storage")
+    def storage_usage():
+        b = storage.bucket()
+        if not b:
+            return {"cloud": False}
+        try:
+            return {"cloud": True, "used": b.used(), "limit": b.max_bytes}
+        except storage.StorageError as e:
+            raise HTTPException(502, str(e))
 
     def public_game(g: dict) -> dict:
         g = {k: v for k, v in g.items() if k not in ("path", "fingerprint")}  # no server paths
         g["video_url"] = video_link(token, g["id"]) if g["status"] == "ready" else None
-        g["analyzed"] = (db.analysis_dir() / f"{g['id']}.json").exists()
+        try:
+            g["analyzed"] = storage.ensure_local(db.analysis_dir() / f"{g['id']}.json")
+        except storage.StorageError:
+            g["analyzed"] = False
         g["point_count"] = conn.execute("SELECT COUNT(*) FROM points WHERE game_id=?", (g["id"],)).fetchone()[0]
         job = jobs.analysis_for(g["id"])
         g["analysis"] = ({"status": job["status"], "stage": job["stage"], "progress": job["progress"]}
