@@ -481,6 +481,40 @@ def ratings_at(result: dict, t0: float, t1: Optional[float] = None) -> dict:
     return out
 
 
+def accuracy(counts: dict, points: list, edge: float = 3.0) -> dict:
+    """How well far players' speed agrees with the game's points (pull to score = play on).
+
+    Seconds inside a point should read "play on", seconds outside it "calm". Seconds within
+    `edge` of a point's start or end are left out (the exact moment is hard to pin down), and
+    so are seconds where no far player could be measured."""
+    far = counts.get("far_speed_5s") or []
+    inside = [False] * len(far)
+    near_edge = [False] * len(far)
+    for s, e in points:
+        for t in range(max(0, int(s)), min(len(far), int(np.ceil(e)))):
+            inside[t] = True
+        for b in (s, e):
+            for t in range(max(0, int(b - edge)), min(len(far), int(b + edge) + 1)):
+                near_edge[t] = True
+    res = {"in_points": [0, 0], "outside": [0, 0], "unmeasured": 0, "seconds": 0}
+    for t, v in enumerate(far):
+        if near_edge[t]:
+            continue
+        res["seconds"] += 1
+        if v is None:
+            res["unmeasured"] += 1
+            continue
+        key = "in_points" if inside[t] else "outside"
+        right = (v > FAR_ACTIVE) == inside[t]
+        res[key][0] += right
+        res[key][1] += 1
+    pct = lambda r: round(100 * r[0] / r[1]) if r[1] else None
+    return {"in_points_right": pct(res["in_points"]), "in_points_seconds": res["in_points"][1],
+            "outside_right": pct(res["outside"]), "outside_seconds": res["outside"][1],
+            "unmeasured": round(100 * res["unmeasured"] / res["seconds"]) if res["seconds"] else None,
+            "points": len(points)}
+
+
 def crowd_changes(counts: dict, window: int = 8) -> list[dict]:
     """Moments where the number of people in view jumps or drops a lot within a few seconds,
     more than 7 a side seem to be on the field (crowds walking on or off), or nobody on the

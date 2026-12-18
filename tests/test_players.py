@@ -143,3 +143,14 @@ def test_ratings_team_motion_and_far_speed():
     assert c["far_speed_5s"][4] > players.FAR_ACTIVE      # the far runners, not the still near players
     m = players.ratings_at(r, 2, 6)
     assert m["far_label"] == "play on" and m[f"{red}_motion"] == 0.0
+
+
+def test_accuracy_against_points():
+    # play on 10-30 s (fast), calm elsewhere; one point 10-30 s
+    far = [1.5 if 10 <= t < 30 else 0.2 for t in range(40)]
+    far[20] = 0.3          # one wrong second inside the point
+    far[35] = None         # one unmeasured second outside
+    a = players.accuracy({"far_speed_5s": far}, [(10, 30)])
+    assert a["points"] == 1
+    assert a["in_points_seconds"] == 13 and a["in_points_right"] == round(100 * 12 / 13)   # 14..26 (edges left out)
+    assert a["outside_right"] == 100 and a["unmeasured"] > 0

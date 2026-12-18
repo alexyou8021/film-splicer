@@ -28,7 +28,7 @@ import json
 
 from . import db
 from .analyze import activity_at, analyze_game, load_activity, redetect
-from .players import FAR_ACTIVE, load as load_players, ratings_at
+from .players import FAR_ACTIVE, accuracy as players_accuracy, load as load_players, ratings_at
 from .points import evaluate
 from . import ultianalytics as ua
 from .ingest import DuplicateError, IngestError, ingest
@@ -417,8 +417,10 @@ def create_app() -> FastAPI:
         game_or_404(game_id)
         pl = load_players(game_id) or {}
         c = pl.get("counts", {})
-        out = {k: c.get(k, []) for k in ("A_motion", "B_motion", "far_speed", "far_speed_5s")}
+        out = {k: c.get(k, []) for k in ("A_motion", "B_motion", "far_speed", "far_speed_5s", "A", "B")}
         out.update(teams={k: (pl.get("teams") or {}).get(k) for k in "AB"}, far_active=FAR_ACTIVE)
+        pts = [(p["start"], p["end"]) for p in db.get_points(conn, game_id)]
+        out["accuracy"] = players_accuracy(c, pts) if c.get("far_speed_5s") else None
         return out
 
     @app.post("/api/games/{game_id}/detect")

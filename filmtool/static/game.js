@@ -46,6 +46,7 @@ async function loadActivity() {
     if (r.far_active) FAR_ON = r.far_active;
   } catch (e) { ratings = null; }
   $("ratingsBox").hidden = !ratings;
+  if (ratings) showAccuracy();
   $("ratingsHint").hidden = !!ratings;
   $("ratingsHint").textContent = ratings ? "" :
     `Player ratings (each team moving, far players' speed) appear here after: python -m filmtool players ${gameId}`;
@@ -140,7 +141,7 @@ function renderSuggestion(s) {
 }
 
 async function act(fn) {
-  try { await fn(); message("", ""); await load(); } catch (e) { message("err", e.message); }
+  try { await fn(); message("", ""); await load(); if (ratings) await loadActivity(); } catch (e) { message("err", e.message); }
 }
 function seek(t) { video.currentTime = Math.max(0, t); video.play().catch(() => {}); }
 
@@ -180,6 +181,7 @@ function lanes() {
     { key: "A_motion", label: "Team A moving", max: 1, fill: rgb(t.A, "#4a7bd0") },
     { key: "B_motion", label: "Team B moving", max: 1, fill: rgb(t.B, "#d07a4a") },
     { key: "far_speed_5s", label: "Far players' speed", max: FAR_MAX, fill: "#8fd1a8", on: FAR_ON },
+    { keys: ["A", "B"], label: "Players on field (A, B)", max: 7, colors: [rgb(t.A, "#4a7bd0"), rgb(t.B, "#d07a4a")] },
   ];
 }
 function drawRatings(dur) {
@@ -187,11 +189,12 @@ function drawRatings(dur) {
   c.width = w * dpr; c.height = h * dpr;
   const ctx = c.getContext("2d");
   ctx.scale(dpr, dpr);
-  const x = (t) => (t / dur) * w, lh = h / 3;
-  lanes().forEach((lane, k) => {
+  const L = lanes(), x = (t) => (t / dur) * w, lh = h / L.length;
+  L.forEach((lane, k) => {
     const top = k * lh + 3, base = (k + 1) * lh - 2, span = base - top;
-    const ys = ratings[lane.key] || [];
     const y = (v) => base - Math.min(1, v / lane.max) * span;
+    if (lane.keys) { drawCountLane(ctx, lane, x, y, w, top, base); return; }
+    const ys = ratings[lane.key] || [];
     // where play is on by far speed: a light band behind the lane
     if (lane.on !== undefined) {
       ctx.fillStyle = "#eef8f1";
@@ -225,9 +228,45 @@ function drawRatings(dur) {
   ctx.fillRect(x(video.currentTime || 0) - 1, 0, 2, h);
   showRatingsNow();
 }
+// two step lines (one per team), dashed guide at 7 a side
+function drawCountLane(ctx, lane, x, y, w, top, base) {
+  ctx.setLineDash([2, 3]); ctx.strokeStyle = "#bbb"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, y(7)); ctx.lineTo(w, y(7)); ctx.stroke(); ctx.setLineDash([]);
+  lane.keys.forEach((key, j) => {
+    const ys = ratings[key] || [];
+    ctx.strokeStyle = lane.colors[j]; ctx.lineWidth = 2;
+    ctx.beginPath();
+    let pen = false;
+    ys.forEach((v, i) => {
+      if (v === null) { pen = false; return; }
+      if (!pen) { ctx.moveTo(x(i), y(v)); pen = true; } else ctx.lineTo(x(i), y(v));
+      ctx.lineTo(x(i + 1), y(v));
+    });
+    ctx.stroke();
+  });
+  ctx.strokeStyle = "rgba(0,0,0,.25)"; ctx.lineWidth = 0.5;
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(255,255,255,.85)";
+  ctx.fillRect(2, top, ctx.measureText(lane.label).width + 6, 13);
+  ctx.fillStyle = "#333"; ctx.fillText(lane.label, 5, top + 10);
+}
+function showAccuracy() {
+  const a = ratings.accuracy;
+  if (!a || !a.points) {
+    $("ratingsAccuracy").textContent = "Accuracy: mark or detect points to compare far players' speed against them.";
+    return;
+  }
+  const p = (v) => (v === null ? "–" : v + "%");
+  $("ratingsAccuracy").replaceChildren(
+    el("strong", {}, "Accuracy of far players' speed "),
+    `against this game's ${a.points} points: inside points ${p(a.in_points_right)} called play on (${a.in_points_seconds} s), `,
+    `outside points ${p(a.outside_right)} called calm (${a.outside_seconds} s), ${p(a.unmeasured)} unmeasured. `,
+    el("span", { class: "muted" }, "Seconds within 3 s of a point's start or end are left out. Only as right as the points are: correct them and this updates."));
+}
 function showRatingsNow() {
   const i = Math.floor(video.currentTime || 0);
   const fmt = (v) => (v === null || v === undefined ? "–" : v.toFixed(2));
+  const cnt = (v) => (v === null || v === undefined ? "–" : String(Math.round(v)));
   const far = ratings.far_speed_5s[i];
   const state = far === null || far === undefined ? "can't tell" : far > FAR_ON ? "play on" : "calm";
   const part = (label, v, note) => el("span", { class: "rating" }, el("strong", {}, label + " "), fmt(v), note ? ` (${note})` : "");
@@ -235,7 +274,9 @@ function showRatingsNow() {
     `At ${mins(i)}: `,
     part("Team A moving", ratings.A_motion[i]), " · ",
     part("Team B moving", ratings.B_motion[i]), " · ",
-    part("Far players' speed", far, state),
+    part("Far players' speed", far, state), " · ",
+    el("span", { class: "rating" }, el("strong", {}, "On field "),
+      `A ${cnt(ratings.A[i])}, B ${cnt(ratings.B[i])}`),
     el("span", { class: "muted" }, ` — share 0–1 of players near enough to tell; speed in body heights/s, over ${FAR_ON} = play on`));
 }
 for (const cv of [canvas, ratingsCanvas]) {
