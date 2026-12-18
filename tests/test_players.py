@@ -1,3 +1,4 @@
+import cv2
 import numpy as np
 
 from filmtool import players
@@ -68,20 +69,6 @@ def test_no_more_than_seven_a_side():
     assert max(v for v in r["counts"]["extra"] if v is not None) == 2
 
 
-def test_crowd_changes():
-    people = [14.0] * 30 + [26.0] * 30
-    counts = {"people": people, "extra": [0.0] * 60}
-    ch = players.crowd_changes(counts)
-    assert [c["kind"] for c in ch] == ["influx"] and abs(ch[0]["t"] - 30) <= 3
-
-
-def test_nobody_running_is_a_hint():
-    fastest = [1.5] * 20 + [0.3] * 10 + [1.4] * 20       # a lineup in the middle
-    counts = {"people": [16.0] * 50, "extra": [0.0] * 50, "fastest": fastest}
-    calm = [c for c in players.crowd_changes(counts) if c["kind"] == "nobody running"]
-    assert len(calm) == 1 and 18 <= calm[0]["t"] <= 22 and calm[0]["change"] >= 6
-
-
 def test_speed_is_in_body_heights_per_second():
     def at(i):
         x = 100 + 40 * i                                  # 40 px per sample at 2 fps = 80 px/s
@@ -89,3 +76,33 @@ def test_speed_is_in_body_heights_per_second():
     steps = _steps(at, n=10)
     v = players.speeds(steps, [[0]] * 10)
     assert abs(v[5][0] - 1.0) < 0.05
+
+
+def test_sideways_velocity_has_a_sign():
+    def at(i):
+        x = 600 - 40 * i                                  # running left at 1 body height/s
+        return [(x, 300, x + 40, 380)]
+    v = players.motion(_steps(at, n=10), [[0]] * 10)
+    assert abs(v[5][0, 1] + 1.0) < 0.05 and abs(v[5][0, 0] - 1.0) < 0.05
+
+
+def test_cut_detection():
+    a = np.zeros((180, 320), np.uint8)
+    a[:60] = 200                                           # sky
+    a[60:] = 90                                            # grass
+    for x in range(0, 320, 64):
+        a[40:70, x:x + 20] = 40                            # trees on the horizon
+    panned = np.roll(a, 20, axis=1)
+    other = np.full_like(a, 90)
+    other[120:] = 220                                      # somewhere else entirely
+    assert not players.is_cut(a, panned)
+    assert players.is_cut(a, other)
+
+
+def test_summary_has_flow():
+    def at(i):
+        dx = 30 * np.sin(0.8 * i)
+        return [(100 + 80 * k + dx, 300, 130 + 80 * k + dx, 360) for k in range(8)]
+    r = players.summarize(_steps(at, n=60), duration=30.0)
+    assert set(r["flow"]["signals"]) >= {"pace", "crowd", "heading"}
+    assert len(r["flow"]["strength"]) == 30

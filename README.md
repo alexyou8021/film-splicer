@@ -122,15 +122,27 @@ heights per second (about 1.7 m/s each). Per second it reports how many on-field
 are moving and how fast the three fastest are. Only people at least ~30 px tall count, as
 the boxes of tiny far-away people wobble too much.
 
-It also lists **hints** that a point just ended or is about to start:
+It then lists **game flow shifts**: moments where the state of play clearly changes,
+without naming what happened (that comes later, on top of these). Per second it tracks:
 
-- **nobody running**: the three fastest players stay under 0.6 body heights per second for
-  3+ seconds. In a point someone nearly always runs; lineups and walking back don't. On the
-  test footage this never fired during play and did fire on lineups.
-- **influx / exodus**: the number of people in view jumping or dropping by a lot.
-- **more than 7 a side**: clearly more "players" than usual for this video, for a few seconds.
+| signal | what it is |
+|---|---|
+| pace | how fast the 3 fastest on-field players move |
+| moving | how many on-field players are moving |
+| heading | which way the players move across the ground |
+| pan | which way the camera turns (a following camera pans with play) |
+| crowd | how many people are in view |
+| spread | how spread out the on-field players are |
 
-These are hints, not answers: the crowd ones still go off during play now and then.
+Each signal is scaled by its own second-to-second noise; at every second the 6 s before are
+compared with the 6 s after, and peaks well above the video's usual level (1.4x its median)
+are reported, at least 8 s apart, with what changed ("slower, fewer moving, players head
+left"). Hard video edits are found separately and reported as cuts; no comparison is made
+across one. Soft edits where the scene barely changes aren't caught yet.
+
+On a 5-minute edited game clip, every point start marked by the score overlay (5) had a
+shift within 2 s (two of them clean, three next to an edit); the other 9 shifts were mostly
+the camera swinging as play moved to the other end.
 
 ## Hosting: page on GitHub Pages, server on Render
 
