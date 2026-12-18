@@ -24,7 +24,7 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
-from . import db
+from . import db, storage
 from .activity import camera_shift
 from .video import iter_frames_bgr, probe
 
@@ -573,12 +573,13 @@ def save(game_id: int, result: dict) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{game_id}.json"
     p.write_text(json.dumps({k: v for k, v in result.items() if not k.startswith("_")}))
+    storage.saved(p)
     return p
 
 
 def load(game_id: int) -> Optional[dict]:
     p = db.data_dir() / "players" / f"{game_id}.json"
-    return json.loads(p.read_text()) if p.exists() else None
+    return json.loads(p.read_text()) if storage.ensure_local(p) else None
 
 
 OFF_LABEL = {"beside the camera": "near", "far edge": "far", "standing still": "still", "over 7": "8+"}

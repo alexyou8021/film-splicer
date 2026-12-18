@@ -158,13 +158,36 @@ host that runs Docker with a persistent disk works.
 service with a generated `FILMTOOL_TOKEN` and CORS allowed for
 `https://alexyou8021.github.io`.
 
-The free plan has no persistent disk, so **every redeploy or restart deletes all
-games, videos and the database.** Free instances also sleep after a while
-without visits (the next visit waits about a minute) and have little memory,
-so re-encoding long videos can be slow or fail; files that only need rewrapping
-are fine. Before relying on it, move storage off the server (videos in cloud
-storage such as R2, the database in a hosted Postgres), or switch to a paid
-instance and add a `disk:` mounted at `/data`.
+The free plan has no persistent disk, so **every redeploy or restart deletes
+everything on the server** unless you set up cloud storage (below). Free
+instances also sleep after a while without visits (the next visit waits about a
+minute) and have little memory, so re-encoding long videos can be slow or fail;
+files that only need rewrapping are fine.
+
+**Cloud storage (Cloudflare R2), so nothing is lost on restarts.** Set the
+`FILMTOOL_R2_*` variables and the R2 token's keys in the Render service's
+Environment tab (see the table below). Then:
+
+- videos, and the analysis, players and stats files, are uploaded to the bucket
+  when they're saved, and downloaded again when they're needed after a restart;
+- the database (`film.db`) stays on the server and is backed up to the bucket
+  about 10 seconds after each change, and on shutdown. A server that starts with
+  no database restores the backup;
+- videos play straight from the bucket, through links that expire after 6 hours;
+- uploads that would take the bucket over `FILMTOOL_R2_MAX_GB` (default 9, under
+  R2's 10 GB free tier) are refused. **Delete** on the games list removes a
+  game's files from the bucket, and the list shows how much is used.
+
+Use one bucket per server: two servers (or your laptop and the server) sharing a
+bucket would overwrite each other's database backups. A change made in the
+seconds before a crash can be lost; a normal restart or redeploy backs up first.
+Cloudflare can't cap R2 spending, so also set a budget alert (**Manage Account >
+Billing > Billable Usage**) to be emailed if anything becomes billable.
+
+R2 setup: in the Cloudflare dashboard, **R2 Object Storage > Create bucket**
+(keep it private), then **Manage R2 API Tokens > Create API token** with
+**Object Read & Write** on that bucket only. The bucket needs a CORS policy only
+if the page fetches videos with scripts; plain playback doesn't.
 
 **2. Point the page at it.** In this repo on GitHub: **Settings > Secrets and
 variables > Actions > Variables**, add `FILMTOOL_API_URL` with the Render URL
@@ -182,7 +205,11 @@ How it fits together:
 |---|---|---|
 | `FILMTOOL_TOKEN` | server | Every API call needs `Authorization: Bearer <token>`. Video playback uses links signed with it that expire after 6 hours. |
 | `FILMTOOL_CORS_ORIGINS` | server | Comma-separated sites allowed to call the API from a browser. |
-| `FILMTOOL_DATA` | server | Where the database, videos and uploads live (`/data` in Docker). |
+| `FILMTOOL_DATA` | server | Where the database, videos and uploads live (`/data` in Docker). With cloud storage, a local cache. |
+| `FILMTOOL_R2_ENDPOINT` | server | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`. With `FILMTOOL_R2_BUCKET`, turns cloud storage on. |
+| `FILMTOOL_R2_BUCKET` | server | The bucket's name. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | server | The R2 API token's keys. Never commit them. |
+| `FILMTOOL_R2_MAX_GB` | server | Storage limit in GB (default 9). |
 | `FILMTOOL_API_URL` | GitHub repo variable | Written into the page's `config.js` when it deploys. |
 
 `filmtool serve` refuses to listen on a public address unless `FILMTOOL_TOKEN`
@@ -194,6 +221,11 @@ files, uploading straight to cloud storage (such as R2) is the next step.
 ```bash
 .venv/bin/python -m filmtool init
 ```
+
+`filmtool delete GAME` removes a game with its video and analysis, and
+`filmtool storage` shows cloud storage use. With the `FILMTOOL_R2_*` variables
+set, commands use the bucket too: they restore the database if there's none
+locally, and back it up after changing it.
 
 ```bash
 .venv/bin/python -m filmtool add path/to/game.mp4 --name "vs. Rival, Regionals R2"

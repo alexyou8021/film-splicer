@@ -1,9 +1,9 @@
 # Render blueprint: New > Blueprint in the Render dashboard, pick this repo.
 #
-# Free plan, no persistent disk: videos and the database live on the
-# instance's own disk and are lost on every redeploy or restart, and the free
-# instance sleeps when idle. Fine for trying it out; move storage off the
-# server (cloud storage + hosted database) before relying on it.
+# Free plan, no persistent disk: without cloud storage, videos and the
+# database are lost on every redeploy or restart. Set the R2 variables below in
+# the dashboard (Environment tab) to keep them in a Cloudflare R2 bucket instead.
+# The free instance also sleeps when idle.
 services:
   - type: web
     name: film-splicer
@@ -15,3 +15,14 @@ services:
         generateValue: true
       - key: FILMTOOL_CORS_ORIGINS
         value: https://alexyou8021.github.io
+      # Cloud storage: values are entered in the dashboard, never committed.
+      - key: FILMTOOL_R2_ENDPOINT
+        sync: false
+      - key: FILMTOOL_R2_BUCKET
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: FILMTOOL_R2_MAX_GB
+        value: "9"

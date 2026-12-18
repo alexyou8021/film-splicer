@@ -92,6 +92,31 @@ def cmd_list(args):
         print(f"{g['id']:>3}  {g['name']}  ({(g['duration'] or 0) / 60:.1f} min){status}  {g['path']}")
 
 
+def cmd_delete(args):
+    from . import storage
+    conn = db.connect()
+    g = db.get_game(conn, args.game)
+    if not g:
+        sys.exit(f"No game with id {args.game}")
+    if not args.yes:
+        answer = input(f"Delete game {g['id']} ({g['name']}), its video and analysis? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            sys.exit("Not deleted.")
+    storage.delete_game(conn, g["id"])
+    print(f"Deleted game {g['id']} ({g['name']}).")
+
+
+def cmd_storage(args):
+    from . import storage
+    b = storage.bucket()
+    if not b:
+        print("Cloud storage isn't set up: everything is in", db.data_dir())
+        return
+    used = b.used()
+    print(f"Cloud storage: {storage.gb(used)} of {storage.gb(b.max_bytes)} used "
+          f"({used / b.max_bytes * 100:.0f}%) in bucket {b.bucket}")
+
+
 def cmd_show(args):
     conn = db.connect()
     g = db.get_game(conn, args.game)
@@ -306,7 +331,11 @@ def cmd_players(args):
     if not g or g["status"] != "ready":
         sys.exit(f"No ready game {args.game}")
     keep = tuple(_parse_time(t) for t in args.frames.split(",")) if args.frames else ()
-    r = players.analyze_players(g["path"], sample_fps=args.fps, keep_frames=keep,
+    from . import storage
+    video = storage.local_video(g)
+    if not video:
+        sys.exit(f"Game {args.game}'s video file is missing")
+    r = players.analyze_players(video, sample_fps=args.fps, keep_frames=keep,
                                 progress=lambda f: print(f"\r  finding players... {f * 100:5.1f}%", end="",
                                                          file=sys.stderr, flush=True))
     print(file=sys.stderr)
@@ -436,6 +465,13 @@ def main(argv=None):
 
     sub.add_parser("list", help="list games").set_defaults(func=cmd_list)
 
+    a = sub.add_parser("delete", help="delete a game, its video and analysis (also from cloud storage)")
+    a.add_argument("game", type=int)
+    a.add_argument("-y", "--yes", action="store_true", help="don't ask first")
+    a.set_defaults(func=cmd_delete)
+
+    sub.add_parser("storage", help="how much cloud storage is used").set_defaults(func=cmd_storage)
+
     a = sub.add_parser("show", help="show one game")
     a.add_argument("game", type=int)
     a.set_defaults(func=cmd_show)
@@ -499,7 +535,28 @@ def main(argv=None):
     a.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)
-    args.func(args)
+    if args.cmd == "serve":   # the server restores and backs up the database itself
+        args.func(args)
+        return
+    from . import storage
+    try:
+        storage.restore_db()
+    except storage.StorageError as e:
+        sys.exit(f"Error: {e}")
+    before = _db_stamp()
+    try:
+        args.func(args)
+    finally:
+        if storage.enabled() and _db_stamp() != before:
+            try:
+                storage.backup_db()
+            except storage.StorageError as e:
+                print(f"Warning: the database backup failed: {e}", file=sys.stderr)
+
+
+def _db_stamp():
+    p = db.data_dir() / "film.db"
+    return (p.stat().st_mtime_ns, p.stat().st_size) if p.exists() else None
 
 
 if __name__ == "__main__":

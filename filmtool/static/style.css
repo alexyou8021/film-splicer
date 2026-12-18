@@ -71,3 +71,4 @@ label.inline { flex-direction: column; }
 .sug button { padding: 3px 10px; font-size: 13px; }
 .linklike { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-weight: 600; }
 .done { color: var(--accent); font-size: 13px; }
+#storage.warn { color: var(--warn); font-weight: 600; }

@@ -70,8 +70,13 @@ async function uploadAndProcess(allowDuplicate = false) {
   renderFiles();
   try {
     if (!uploadId) {
-      uploadId = (await api("POST", "/api/uploads")).upload_id;
       const total = files.reduce((s, f) => s + f.size, 0);
+      const s = await api("GET", "/api/storage");   // check first, rather than fail mid-upload
+      if (s.cloud && s.used + total > s.limit) {
+        throw new Error(`Not enough cloud storage: ${mb(s.used)} of ${mb(s.limit)} used, and these files `
+          + `are ${mb(total)}. Delete a game to make room.`);
+      }
+      uploadId = (await api("POST", "/api/uploads")).upload_id;
       let done = 0;
       const uploaded = new Set();
       for (let i = 0; i < files.length; i++) {
@@ -206,8 +211,36 @@ async function loadGames() {
     el("td", {}, g.status === "ready" && g.video_url
       ? el("span", { class: "actions" },
           el("a", { class: "button", href: `game.html?id=${g.id}` }, "Open"),
-          el("button", { onclick: () => play(g.video_url, g.name) }, "Watch"))
+          el("button", { onclick: () => play(g.video_url, g.name) }, "Watch"),
+          el("button", { title: "Delete this game", "aria-label": `Delete ${g.name}`,
+            disabled: !!g.analysis, onclick: () => deleteGame(g) }, "Delete"))
       : el("span", { class: "muted" }, g.status)))));
+  await loadStorage();
+}
+async function loadStorage() {
+  try {
+    const s = await api("GET", "/api/storage");
+    $("storage").hidden = !s.cloud;
+    if (s.cloud) {
+      const full = s.used / s.limit;
+      $("storage").textContent = `Cloud storage: ${mb(s.used)} of ${mb(s.limit)} used`
+        + (full > 0.9 ? " — nearly full, delete a game to make room" : "");
+      $("storage").classList.toggle("warn", full > 0.9);
+    }
+  } catch (e) {
+    $("storage").hidden = false;
+    $("storage").textContent = "Couldn't check cloud storage: " + e.message;
+  }
+}
+async function deleteGame(g) {
+  if (!confirm(`Delete "${g.name}"? Its video, points, tags and analysis are removed for good.`)) return;
+  try {
+    await api("DELETE", `/api/games/${g.id}`);
+  } catch (e) {
+    notice("err", "Couldn't delete the game", el("div", {}, e.message));
+  }
+  if (!$("player").hidden && $("playerTitle").textContent === g.name) $("closePlayer").click();
+  await loadGames();
 }
 function play(videoUrl, name) {
   $("player").hidden = false;

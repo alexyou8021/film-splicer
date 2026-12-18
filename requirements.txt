@@ -4,3 +4,4 @@ uvicorn[standard]>=0.29
 opencv-python-headless>=4.9
 numpy>=1.26
 onnxruntime>=1.17      # person detector (filmtool players)
+boto3>=1.34             # cloud storage (Cloudflare R2), optional at runtime
