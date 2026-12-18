@@ -29,6 +29,7 @@ import json
 from . import db
 from .analyze import activity_at, analyze_game, load_activity, redetect
 from .points import evaluate
+from . import ultianalytics as ua
 from .ingest import DuplicateError, IngestError, ingest
 from .suggest import resolve_teams
 
@@ -106,6 +107,22 @@ class PointPatch(BaseModel):
 class PointIn(BaseModel):
     start: float = Field(ge=0)
     end: float = Field(ge=0)
+
+
+class UATeamIn(BaseModel):
+    team: str = Field(min_length=1, max_length=40)
+    password: Optional[str] = Field(None, max_length=200)   # used for this request only, never stored
+
+
+class UAImportIn(UATeamIn):
+    ua_game: str = Field(min_length=1, max_length=60)
+    sync_point: Optional[int] = Field(None, ge=1)         # with sync_time: stats point N starts here
+    sync_time: Optional[float] = Field(None, ge=0)
+
+
+class UASyncIn(BaseModel):
+    sync_point: int = Field(ge=1)
+    sync_time: float = Field(ge=0)
 
 
 class DetectIn(BaseModel):
@@ -400,6 +417,54 @@ def create_app() -> FastAPI:
             return redetect(conn, game_id, **body.model_dump())
         except LookupError as e:
             raise HTTPException(409, str(e))
+
+    ua_base = os.environ.get("FILMTOOL_UA_BASE", ua.BASE)
+
+    @app.post("/api/stats/games")
+    def stats_games(body: UATeamIn):
+        """A team's games on UltiAnalytics."""
+        try:
+            return ua.list_games(body.team, body.password or None, ua_base)
+        except ua.StatsError as e:
+            raise HTTPException(502, str(e))
+
+    @app.get("/api/games/{game_id}/stats")
+    def stats_get(game_id: int):
+        game_or_404(game_id)
+        s = ua.summary(conn, game_id)
+        if not s:
+            raise HTTPException(404, "No stats imported for this game")
+        return s
+
+    @app.post("/api/games/{game_id}/stats")
+    def stats_import(game_id: int, body: UAImportIn):
+        """Download a game's stats from UltiAnalytics and line them up with this video."""
+        game_or_404(game_id)
+        sync = (body.sync_point, body.sync_time) if body.sync_point and body.sync_time is not None else None
+        try:
+            parsed = ua.parse_game(ua.fetch_game(body.team, body.ua_game, body.password or None, ua_base))
+            return ua.import_game(conn, game_id, parsed, team_id=body.team, sync=sync)
+        except ua.StatsError as e:
+            raise HTTPException(502 if "reach" in str(e) or "error" in str(e) else 400, str(e))
+
+    @app.post("/api/games/{game_id}/stats/sync")
+    def stats_sync(game_id: int, body: UASyncIn):
+        """Line the stats up by hand: stats point N starts at this video time."""
+        game_or_404(game_id)
+        data = ua.load(game_id)
+        if not data:
+            raise HTTPException(404, "No stats imported for this game")
+        try:
+            return ua.import_game(conn, game_id, data["game"], team_id=data.get("team_id", ""),
+                                  sync=(body.sync_point, body.sync_time))
+        except ua.StatsError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/games/{game_id}/stats")
+    def stats_delete(game_id: int):
+        game_or_404(game_id)
+        ua.delete(game_id)
+        return {"ok": True}
 
     @app.get("/api/games/{game_id}/accuracy")
     def accuracy(game_id: int):

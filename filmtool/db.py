@@ -61,6 +61,7 @@ GAME_COLUMNS = {
     "ingest_method": "TEXT",         # remux, transcode, concat
     "status": "TEXT DEFAULT 'ready'",  # ingesting, ready
     "chunk_starts": "TEXT",          # JSON: seconds where each uploaded file after the first begins
+    "recorded_at": "TEXT",           # ISO time the first file was recorded, per the camera's clock
 }
 
 
@@ -107,13 +108,14 @@ def start_game(conn, name: str, sources: list[str], fingerprint: str) -> int:
 
 
 def finish_game(conn, game_id: int, path: str, meta: dict, method: str,
-                chunk_starts: list[float] | None = None) -> None:
+                chunk_starts: list[float] | None = None, recorded_at: str | None = None) -> None:
     conn.execute(
         """UPDATE games SET path=?, duration=?, fps=?, width=?, height=?, size=?,
-           video_codec=?, audio_codec=?, ingest_method=?, chunk_starts=?, status='ready' WHERE id=?""",
+           video_codec=?, audio_codec=?, ingest_method=?, chunk_starts=?, recorded_at=?,
+           status='ready' WHERE id=?""",
         (os.path.abspath(path), meta["duration"], meta["fps"], meta["display_width"],
          meta["display_height"], meta["size"], meta["video_codec"], meta["audio_codec"],
-         method, json.dumps(chunk_starts or []), game_id),
+         method, json.dumps(chunk_starts or []), recorded_at, game_id),
     )
     conn.commit()
 

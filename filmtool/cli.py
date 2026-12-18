@@ -147,6 +147,100 @@ def cmd_serve(args):
     uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
 
 
+def _ua_password(args) -> str | None:
+    # prefer the environment, so the password stays out of shell history
+    return args.password or os.environ.get("FILMTOOL_UA_PASSWORD") or None
+
+
+def _ua_base() -> str:
+    from .ultianalytics import BASE
+    return os.environ.get("FILMTOOL_UA_BASE", BASE)
+
+
+def cmd_stats_games(args):
+    from .ultianalytics import StatsError, list_games
+    try:
+        games = list_games(args.team, _ua_password(args), _ua_base())
+    except StatsError as e:
+        sys.exit(str(e))
+    if not games:
+        print("No games found for this team.")
+    for g in games:
+        when = (g["date"] or "")[:10]
+        print(f"  {g['id']:<20} {when:<10}  {g['ours']}-{g['theirs']}  vs {g['opponent']}"
+              + (f"  ({g['tournament']})" if g["tournament"] else ""))
+
+
+def _parse_sync(s: str) -> tuple[int, float]:
+    try:
+        n, t = s.split("@", 1)
+        return int(n), _parse_time(t)
+    except ValueError:
+        sys.exit(f"--sync wants POINT@TIME, e.g. 3@12:40 (point 3 starts at 12:40 in the video), not {s}")
+
+
+def cmd_stats_import(args):
+    from .ultianalytics import StatsError, fetch_game, import_game, parse_game
+    conn = db.connect()
+    try:
+        if args.file:
+            raw = json.loads(open(args.file).read())
+        else:
+            if not (args.team and args.ua_game):
+                sys.exit("Give --team and --ua-game (see: filmtool stats games TEAM), or --file")
+            raw = fetch_game(args.team, args.ua_game, _ua_password(args), _ua_base())
+        parsed = parse_game(raw)
+        s = import_game(conn, args.game, parsed, team_id=args.team or "",
+                        sync=_parse_sync(args.sync) if args.sync else None, offset=args.offset)
+    except StatsError as e:
+        sys.exit(str(e))
+    except (OSError, ValueError) as e:
+        sys.exit(f"Can't read {args.file}: {e}")
+    _print_stats(s)
+
+
+def _print_stats(s):
+    g, al = s["game"], s["alignment"]
+    print(f"Stats: {g['ours']}-{g['theirs']} vs {g['opponent']}"
+          + (f" ({g['tournament']})" if g["tournament"] else "") + f", {s['points_in_stats']} points")
+    how = al["method"]
+    if al.get("overlap") is not None:
+        sure = "clear" if al["margin"] >= 0.1 else "unsure: check a point by eye, then use --sync"
+        how += f", overlap {al['overlap']:.2f}, {sure}"
+    print(f"Lined up by {how}.")
+    print(f"{len(s['points'])} of them fall in the video:")
+    for p in s["points"]:
+        who = {"us": "we scored", "them": "they scored"}.get(p["scorer"], "no score")
+        print(f"  {p['n']:>3}. {_clock(p['start'])} - {_clock(p['end'])}  line {p['line'] or '?'}  "
+              f"{who}, {p['ours']}-{p['theirs']}")
+    c = s["compare"]
+    if c:
+        print(f"Game's points vs stats: {c['matched']} of {c['truth']} matched "
+              f"(precision {c['precision']:.2f}, recall {c['recall']:.2f}; "
+              f"start error {c['mean_start_error_s']} s, end error {c['mean_end_error_s']} s)")
+
+
+def cmd_stats_show(args):
+    from .ultianalytics import summary
+    s = summary(db.connect(), args.game)
+    if not s:
+        sys.exit(f"No stats imported for game {args.game}. Run: python -m filmtool stats import {args.game} ...")
+    _print_stats(s)
+
+
+def cmd_stats_labels(args):
+    from .ultianalytics import StatsError, labels_csv
+    try:
+        text = labels_csv(db.connect(), args.game)
+    except StatsError as e:
+        sys.exit(str(e))
+    if args.output:
+        open(args.output, "w").write(text)
+        print(f"Wrote {args.output}")
+    else:
+        print(text, end="")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="filmtool", description="Ultimate game film: points, tags, stats, clips")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -190,6 +284,29 @@ def main(argv=None):
     a.add_argument("truth")
     a.add_argument("--tol", type=float, default=10.0)
     a.set_defaults(func=cmd_eval)
+
+    st = sub.add_parser("stats", help="import UltiAnalytics stats and compare them with a game")
+    ss = st.add_subparsers(dest="stats_cmd", required=True)
+    a = ss.add_parser("games", help="list a team's games on UltiAnalytics")
+    a.add_argument("team", help="team ID, the number in ultianalytics.com/team/ID/main")
+    a.add_argument("--password", help="team password, if any (or set FILMTOOL_UA_PASSWORD)")
+    a.set_defaults(func=cmd_stats_games)
+    a = ss.add_parser("import", help="attach a game's stats and line them up with the video")
+    a.add_argument("game", type=int)
+    a.add_argument("--team", help="UltiAnalytics team ID")
+    a.add_argument("--ua-game", help="UltiAnalytics game ID (see: stats games)")
+    a.add_argument("--password", help="team password, if any (or set FILMTOOL_UA_PASSWORD)")
+    a.add_argument("--file", help="a saved game JSON instead of downloading")
+    a.add_argument("--sync", help="POINT@TIME: stats point POINT starts at TIME in the video, e.g. 3@12:40")
+    a.add_argument("--offset", type=float, help=argparse.SUPPRESS)
+    a.set_defaults(func=cmd_stats_import)
+    a = ss.add_parser("show", help="the imported stats in video time, compared with the game's points")
+    a.add_argument("game", type=int)
+    a.set_defaults(func=cmd_stats_show)
+    a = ss.add_parser("labels", help="write the stats' points as a start,end labels CSV (for eval)")
+    a.add_argument("game", type=int)
+    a.add_argument("-o", "--output")
+    a.set_defaults(func=cmd_stats_labels)
 
     a = sub.add_parser("serve", help="run the upload website")
     a.add_argument("--host", default="127.0.0.1")

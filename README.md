@@ -69,6 +69,32 @@ will cause mistakes, so these are suggestions, not stats. It has been checked
 on synthetic games only so far; on real footage, label one game's point times
 and run `filmtool eval GAME truth.csv`.
 
+## UltiAnalytics stats
+
+If your team keeps stats with UltiAnalytics, they can be attached to a game: every
+point's start and end, line, score and plays. They serve as an answer key for the
+points found in the video, and as labels for measuring the detector.
+
+```bash
+python -m filmtool stats games TEAM_ID              # the number in ultianalytics.com/team/TEAM_ID/main
+python -m filmtool stats import GAME --team TEAM_ID --ua-game UA_GAME_ID
+python -m filmtool stats show GAME                  # stats in video time, compared with the game's points
+python -m filmtool stats labels GAME -o labels.csv  # start,end labels for `filmtool eval`
+```
+
+For a password-protected team, set `FILMTOOL_UA_PASSWORD` (or pass `--password`). The
+password is used for that request only and never saved.
+
+The stats device's clock and the camera's never agree, so the stats are shifted to fit
+the video: they're slid along until they overlap the game's points best (analyze the
+game first), or, before analysis, the uploaded files when each file is one point. If
+the result says "unsure" (few points, or detection missed some), line them up by hand:
+`--sync 3@12:40` means stats point 3 starts at 12:40 in the video.
+
+This uses the same endpoints as UltiAnalytics' own web app; they aren't a documented
+public API and could change. Server endpoints: `POST /api/stats/games`,
+`GET|POST|DELETE /api/games/{id}/stats`, `POST /api/games/{id}/stats/sync`.
+
 ## Hosting: page on GitHub Pages, server on Render
 
 GitHub Pages can only host static files, so the page lives there and the server

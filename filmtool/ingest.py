@@ -295,7 +295,9 @@ def ingest(conn, paths: list[str], name: Optional[str] = None, max_height: int =
         for m in metas[:-1]:
             t += m["duration"]
             starts.append(round(t, 2))
-        db.finish_game(conn, game_id, str(out), meta, method, starts)
+        first_time = metas[0]["creation_time"]
+        db.finish_game(conn, game_id, str(out), meta, method, starts,
+                       first_time.isoformat() if first_time else None)
     except BaseException:
         # Leave nothing half-done behind, including on Ctrl+C.
         db.delete_game(conn, game_id)
