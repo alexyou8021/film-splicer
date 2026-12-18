@@ -310,6 +310,10 @@ python -m filmtool testdata fetch fruit-bowl-2023-part3
 python -m filmtool testdata add fruit-bowl-2023
 ```
 
+On the upload site, **Test videos** (under "Add a game") lists the same videos with an
+Import button: the server downloads them itself, checks them, adds them like an upload and
+deletes the downloads (`GET /api/testdata`, `POST /api/testdata/{name}/import`).
+
 `fetch` takes video names or a game id (all its parts). Downloads go to `data/testdata/`,
 are checked against the manifest, and aren't downloaded again. `add` joins a game's parts
 in order and adds them as one game. `FILMTOOL_TESTDATA_MANIFEST` points it at another

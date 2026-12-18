@@ -106,6 +106,8 @@ async function waitForJob(jobId) {
   for (;;) {
     const j = await api("GET", `/api/jobs/${jobId}`);
     if (j.status === "queued") setProgress("Waiting for another game to finish processing", 0);
+    else if (j.status === "running" && j.stage === "downloading")
+      setProgress("Downloading test videos", j.progress, `${Math.round(j.progress * 100)}%`);
     else if (j.status === "running") setProgress("Processing: checking, ordering and merging", j.progress, `${Math.round(j.progress * 100)}%`);
     else if (j.status === "done") return finished(j.result);
     else return failed(j);
@@ -125,7 +127,7 @@ function finished(r) {
     parts.push(el("div", {}, `Files were put in this order (${r.order_reason}):`),
       el("ol", {}, ...r.files.map((f) => el("li", {}, `${f.name} (${mins(f.duration)}${f.recorded ? ", recorded " + new Date(f.recorded).toLocaleString() : ""})`))));
   }
-  const title = $("gameName").value || $("gameName").placeholder || "Game " + r.game_id;
+  const title = r.name || $("gameName").value || $("gameName").placeholder || "Game " + r.game_id;
   parts.push(el("div", {}, "Next: analyze it to find the points. You can watch it now either way."));
   parts.push(el("div", { class: "row" },
     el("button", { class: "primary", onclick: () => analyze(r.game_id) }, "Analyze"),
@@ -143,6 +145,13 @@ function failed(j) {
   $("progressBox").hidden = true;
   busy = false;
   const body = [el("div", {}, j.error)];
+  if (j.test_video) {
+    if (j.duplicate_of) body.push(el("div", {},
+      el("a", { class: "button", href: `game.html?id=${j.duplicate_of}` }, "Open it"), " ",
+      el("button", { onclick: () => importTest(j.test_video, true) }, "Add it again anyway")));
+    notice("err", "Couldn't add this test video", ...body);
+    return;
+  }
   if (j.duplicate_of) {
     body.push(el("div", {}, el("button", { onclick: () => uploadAndProcess(true) }, "Add it again anyway")));
   }
@@ -182,7 +191,8 @@ function analysisCell(g) {
   if (g.status !== "ready") return el("span", { class: "muted" }, "–");
   if (g.analysis) {
     const pct = Math.round((g.analysis.progress || 0) * 100);
-    return el("span", { class: "muted" }, g.analysis.status === "queued" ? "Waiting…" : `Analyzing ${pct}%`);
+    return el("span", { class: "muted" }, g.analysis.status === "queued" ? "Waiting…"
+      : g.analysis.stage === "finding players" ? `Finding players ${pct}%` : `Analyzing ${pct}%`);
   }
   if (!g.analyzed) return el("button", { class: "primary", onclick: () => analyze(g.id) }, "Analyze");
   return el("span", { class: "actions" },
@@ -209,6 +219,37 @@ async function loadGames() {
           el("button", { onclick: () => play(g.video_url, g.name) }, "Watch"))
       : el("span", { class: "muted" }, g.status)))));
 }
+// ---------- test videos ----------
+async function loadTestVideos() {
+  try {
+    const { items } = await api("GET", "/api/testdata");
+    $("testList").tBodies[0].replaceChildren(...items.map((t) => el("tr", {},
+      el("td", {}, el("b", {}, t.name), t.description ? el("div", { class: "muted small" }, t.description) : ""),
+      el("td", { class: "muted" }, `${t.parts} file${t.parts === 1 ? "" : "s"}`),
+      el("td", {}, mins(t.duration)),
+      el("td", {}, mb(t.size)),
+      el("td", {}, el("button", { onclick: () => importTest(t.id, false) }, "Import")))));
+    $("testNote").textContent = items.length ? "" : "No test videos listed.";
+  } catch (e) {
+    $("testNote").textContent = "Couldn't load the list: " + e.message;
+  }
+}
+async function importTest(name, allowDuplicate) {
+  if (busy) return notice("warn", "Wait for the current upload to finish.");
+  busy = true;
+  $("result").replaceChildren();
+  $("result").scrollIntoView({ behavior: "smooth", block: "center" });
+  try {
+    const job = await api("POST", `/api/testdata/${encodeURIComponent(name)}/import`, { allow_duplicate: allowDuplicate });
+    setProgress("Downloading test videos", 0);
+    await waitForJob(job.id);
+  } catch (e) {
+    $("progressBox").hidden = true;
+    busy = false;
+    notice("err", "Couldn't import it", el("div", {}, e.message));
+  }
+}
+
 function play(videoUrl, name) {
   $("player").hidden = false;
   $("playerTitle").textContent = name;
@@ -251,6 +292,7 @@ async function connect() {
       return;
     }
     await loadGames();
+    loadTestVideos();
     $("conn").textContent = "Connected to " + where.replace(/^https?:\/\//, "");
     $("settings").hidden = true;
     $("settingsBtn").setAttribute("aria-expanded", "false");

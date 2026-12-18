@@ -102,4 +102,4 @@ def game_name(m: dict, name: str) -> str:
     for g in m.get("games", []):
         if g["id"] == name:
             return g.get("name", name)
-    return next((v.get("description") or v["name"] for v in m.get("videos", []) if v["name"] == name), name)
+    return name

@@ -33,6 +33,7 @@ from .points import evaluate
 from . import ultianalytics as ua
 from .ingest import DuplicateError, IngestError, ingest
 from .suggest import resolve_teams
+from . import testdata
 
 STATIC = Path(__file__).parent / "static"
 UPLOAD_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -152,9 +153,12 @@ class Jobs:
         self.queue: queue.Queue = queue.Queue()
         threading.Thread(target=self._work, daemon=True).start()
 
-    def submit(self, upload_id: Optional[str], req: Optional[IngestRequest], game_id: Optional[int] = None) -> dict:
-        """Queue an upload to merge into a game, or with game_id, analyze a game."""
-        job = {"id": uuid.uuid4().hex, "upload_id": upload_id, "game_id": game_id, "status": "queued",
+    def submit(self, upload_id: Optional[str], req: Optional[IngestRequest], game_id: Optional[int] = None,
+               test_video: Optional[str] = None) -> dict:
+        """Queue an upload to merge into a game, or with game_id, analyze a game, or with
+        test_video, download a test video (or game) from splicertestdata and add it."""
+        job = {"id": uuid.uuid4().hex, "upload_id": upload_id, "game_id": game_id, "test_video": test_video,
+               "status": "queued",
                "stage": None, "progress": 0.0, "result": None, "error": None, "duplicate_of": None}
         with self.lock:
             self.jobs[job["id"]] = job
@@ -166,24 +170,28 @@ class Jobs:
             j = self.jobs.get(job_id)
             return dict(j) if j else None
 
-    def active_for(self, upload_id: Optional[str] = None, game_id: Optional[int] = None) -> bool:
+    def active_for(self, upload_id: Optional[str] = None, game_id: Optional[int] = None,
+                   test_video: Optional[str] = None) -> bool:
         with self.lock:
             return any(j["status"] in ("queued", "running")
-                       and ((upload_id and j["upload_id"] == upload_id) or (game_id and j["game_id"] == game_id))
+                       and ((upload_id and j["upload_id"] == upload_id) or (game_id and j["game_id"] == game_id)
+                            or (test_video and j["test_video"] == test_video))
                        for j in self.jobs.values())
 
     def analysis_for(self, game_id: int) -> Optional[dict]:
         """The queued or running analysis job for a game, if any."""
         with self.lock:
             for j in self.jobs.values():
-                if j["upload_id"] is None and j["game_id"] == game_id and j["status"] in ("queued", "running"):
+                if j["upload_id"] is None and not j["test_video"] and j["game_id"] == game_id \
+                        and j["status"] in ("queued", "running"):
                     return dict(j)
         return None
 
     def last_analysis(self, game_id: int) -> Optional[dict]:
         """The latest finished analysis job for a game (kept in memory until a restart)."""
         with self.lock:
-            done = [j for j in self.jobs.values() if j["upload_id"] is None and j["game_id"] == game_id
+            done = [j for j in self.jobs.values() if j["upload_id"] is None and not j["test_video"]
+                    and j["game_id"] == game_id
                     and j["status"] in ("done", "failed")]
             return dict(done[-1]) if done else None
 
@@ -212,6 +220,12 @@ class Jobs:
             job, req = self.queue.get()
             self._set(job, status="running")
             conn = db.connect()
+            if job["test_video"]:
+                try:
+                    self._import_test_video(conn, job, req)
+                finally:
+                    conn.close()
+                continue
             if job["upload_id"] is None:  # re-analysis of an existing game
                 try:
                     analysis = self._analyze(conn, job, job["game_id"])
@@ -227,17 +241,7 @@ class Jobs:
                 r = ingest(conn, paths, name=req.name or None, order=req.order,
                            allow_duplicate=req.allow_duplicate, source_names=names,
                            progress=lambda f: self._set(job, progress=round(f, 3)))
-                m = r.meta
-                result = {
-                    "game_id": r.game_id, "method": r.method, "reasons": r.reasons,
-                    "warnings": r.warnings, "order_reason": r.order_reason,
-                    "files": [{"name": n, "duration": s["duration"],
-                               "recorded": s["creation_time"].isoformat() if s["creation_time"] else None}
-                              for n, s in zip(r.source_names, r.sources)],
-                    "duration": m["duration"], "width": m["display_width"],
-                    "height": m["display_height"], "size": m["size"],
-                    "video_url": video_link(settings()["token"], r.game_id),
-                }
+                result = ingest_result(r)
                 shutil.rmtree(upload, ignore_errors=True)  # the merged copy is all we keep
                 # Analysis is separate: started from the Analyze button (POST /api/games/{id}/analyze).
                 self._set(job, game_id=r.game_id, status="done", progress=1.0, result=result)
@@ -249,6 +253,49 @@ class Jobs:
                 self._set(job, status="failed", error=f"Unexpected error: {e}")
             finally:
                 conn.close()
+
+
+    def _import_test_video(self, conn, job: dict, req: Optional[IngestRequest]) -> None:
+        videos: list[dict] = []
+        try:
+            m = testdata.manifest()
+            videos = testdata.find(m, job["test_video"])
+            total, done, paths = sum(v["size"] for v in videos), 0, []
+            self._set(job, stage="downloading")
+            for v in videos:
+                paths.append(testdata.fetch(v, progress=lambda d, n, base=done: self._set(
+                    job, progress=round((base + d) / total, 3))))
+                done += v["size"]
+            self._set(job, stage="merging", progress=0.0)
+            name = testdata.game_name(m, job["test_video"])
+            r = ingest(conn, [str(p) for p in paths], name=name, order="given",
+                       allow_duplicate=bool(req and req.allow_duplicate), source_names=[v["file"] for v in videos],
+                       progress=lambda f: self._set(job, progress=round(f, 3)))
+            self._set(job, game_id=r.game_id, status="done", progress=1.0, result={**ingest_result(r), "name": name})
+        except DuplicateError as e:
+            self._set(job, status="failed", error=str(e), duplicate_of=e.game["id"])
+        except (testdata.TestDataError, IngestError) as e:
+            self._set(job, status="failed", error=str(e))
+        except Exception as e:
+            self._set(job, status="failed", error=f"Unexpected error: {e}")
+        finally:
+            # the merged game has its own copy: don't keep the downloads on a small server's disk
+            for v in videos:
+                (testdata.cache_dir() / v["file"]).unlink(missing_ok=True)
+
+
+def ingest_result(r) -> dict:
+    m = r.meta
+    return {
+        "game_id": r.game_id, "method": r.method, "reasons": r.reasons,
+        "warnings": r.warnings, "order_reason": r.order_reason,
+        "files": [{"name": n, "duration": s["duration"],
+                   "recorded": s["creation_time"].isoformat() if s["creation_time"] else None}
+                  for n, s in zip(r.source_names, r.sources)],
+        "duration": m["duration"], "width": m["display_width"],
+        "height": m["display_height"], "size": m["size"],
+        "video_url": video_link(settings()["token"], r.game_id),
+    }
 
 
 def create_app() -> FastAPI:
@@ -337,6 +384,34 @@ def create_app() -> FastAPI:
         if not staged_files(upload)[0]:
             raise HTTPException(400, "No files uploaded")
         return jobs.submit(upload_id, req)
+
+    @app.get("/api/testdata")
+    def test_videos():
+        """The test games and videos in splicertestdata that can be imported."""
+        try:
+            m = testdata.manifest()
+        except testdata.TestDataError as e:
+            raise HTTPException(502, str(e))
+        items = []
+        for g in m.get("games", []):
+            vs = testdata.find(m, g["id"])
+            items.append({"id": g["id"], "name": g.get("name", g["id"]), "parts": len(vs),
+                          "duration": sum(v.get("duration", 0) for v in vs), "size": sum(v["size"] for v in vs)})
+        for v in m.get("videos", []):
+            if not v.get("game"):
+                items.append({"id": v["name"], "name": v["name"], "description": v.get("description"), "parts": 1,
+                              "duration": v.get("duration", 0), "size": v["size"]})
+        return {"items": items}
+
+    @app.post("/api/testdata/{name}/import")
+    def import_test_video(name: str, req: Optional[IngestRequest] = None):
+        if jobs.active_for(test_video=name):
+            raise HTTPException(409, "Already being imported")
+        try:
+            testdata.find(testdata.manifest(), name)
+        except testdata.TestDataError as e:
+            raise HTTPException(404, str(e))
+        return jobs.submit(None, req, test_video=name)
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: str):

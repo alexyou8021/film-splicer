@@ -62,3 +62,33 @@ def test_add_joins_a_test_game(remote, capsys):
     assert game[0] == "Test game"
     main(["testdata", "list"])
     assert "cached" in capsys.readouterr().out
+
+
+def test_server_imports_a_test_game(remote, tmp_path, monkeypatch):
+    import time
+    from fastapi.testclient import TestClient
+    from filmtool.server import create_app
+    monkeypatch.delenv("FILMTOOL_TOKEN", raising=False)
+    with TestClient(create_app()) as c:
+        items = c.get("/api/testdata").json()["items"]
+        assert items[0]["id"] == "g" and items[0]["parts"] == 2
+        assert c.post("/api/testdata/nope/import").status_code == 404
+
+        def run(**body):
+            j = c.post("/api/testdata/g/import", json=body or None).json()
+            stages = set()
+            for _ in range(300):
+                j = c.get(f"/api/jobs/{j['id']}").json()
+                stages.add(j["stage"])
+                if j["status"] in ("done", "failed"):
+                    return j, stages
+                time.sleep(0.05)
+        j, stages = run()
+        assert j["status"] == "done" and stages <= {"downloading", "merging", None}, j
+        assert j["result"]["name"] == "Test game" and len(j["result"]["files"]) == 2
+        assert c.get(f"/api/games/{j['result']['game_id']}").json()["game"]["name"] == "Test game"
+        assert not list((db.data_dir() / "testdata").glob("*.mp4"))    # downloads cleaned up
+        again, _ = run()
+        assert again["status"] == "failed" and again["duplicate_of"] == j["result"]["game_id"]
+        anyway, _ = run(allow_duplicate=True)
+        assert anyway["status"] == "done"
