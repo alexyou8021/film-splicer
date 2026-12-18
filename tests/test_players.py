@@ -56,10 +56,11 @@ def test_no_more_than_seven_a_side():
 
     def at(i):
         # 9 white and 7 red people, each running back and forth in their own lane (a brisk walk
-        # to a jog), in two rows so the lanes are far enough apart to follow everyone
+        # to a jog), in two staggered rows so the lanes are far enough apart to follow everyone
+        # (and nobody stands in a sideline row)
         dx = 70 * np.sin(0.8 * i)
-        return [(40 + 140 * (k % 8) + dx, 250 + 150 * (k // 8), 70 + 140 * (k % 8) + dx, 310 + 150 * (k // 8))
-                for k in range(16)]
+        return [(40 + 140 * (k % 8) + dx, 250 + 150 * (k // 8) + 60 * (k % 2),
+                 70 + 140 * (k % 8) + dx, 310 + 150 * (k // 8) + 60 * (k % 2)) for k in range(16)]
     steps = _steps(at, n=40)
     for st in steps:
         st["colors"] = [np.array(white if k < 9 else red) + rng.normal(0, 3, 3) for k in range(16)]
@@ -74,6 +75,29 @@ def test_no_more_than_seven_a_side():
     assert 1 in r["counts"]["crowd"]
     a = players.accuracy(r["counts"], [])
     assert a["crowd_seconds"] > 0 and a["crowd_outside"] == 100   # no points: every flagged second is outside
+
+
+def test_sideline_row_is_not_on_the_field():
+    rng = np.random.default_rng(2)
+    white, red = [220, 128, 128], [120, 170, 150]
+
+    def at(i):
+        # 7 white and 7 red players scattered over the field, running about, and a row of 6 white
+        # shirts along the sideline, shuffling about (so not "standing still")
+        play = [(100 + 160 * (k % 7) + 60 * np.sin(0.7 * i + k), 300 + 90 * (k // 7) + 45 * (k % 3) + 30 * np.cos(0.5 * i + k),
+                 0, 0) for k in range(14)]
+        play = [(x, y, x + 30, y + 60) for x, y, _, _ in play]
+        bench = [(150 + 90 * k + 30 * np.sin(0.6 * i + k), 600, 180 + 90 * k + 30 * np.sin(0.6 * i + k), 660)
+                 for k in range(6)]
+        return play + bench
+    steps = _steps(at, n=60)
+    for st in steps:
+        st["colors"] = [np.array(white if k < 7 or k >= 14 else red) + rng.normal(0, 3, 3) for k in range(20)]
+    r = players.summarize(steps, duration=30.0)
+    mid = r["samples"][30]["people"]
+    bench = [p for p in mid if p["box"][1] > 580]
+    assert len(bench) == 6 and all(p["why"] == "sideline" and not p["on_field"] for p in bench)
+    assert not any(p["why"] == "sideline" for p in mid if p["box"][1] < 580)
 
 
 def test_crowd_changes():

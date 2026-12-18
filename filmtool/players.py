@@ -46,7 +46,16 @@ FAR_H = (8 / 720, 60 / 720)  # far players: this share of the frame height. Near
                              # the sideline and the subs; far away is the field, where the play is
 FAR_ACTIVE = 0.7        # far players' speed (5 s median) above this: play is on
 PER_TEAM = 7
-VERSION = 5
+SIDELINE = True         # take people standing in sideline groups out of the player count
+SIDE_GROUP = 5          # people in a row to make a sideline group
+SIDE_SLOPE = 1.5        # any slant short of upright: the camera can look along a sideline
+SIDE_OFF = 0.35         # body heights off the line still count as in the row
+SIDE_GAP = 3.0          # body heights between neighbours: more and the row is split
+SIDE_PURE = 0.75        # share of the known jerseys that are one team (a stack is both teams)
+SIDE_HOLD = 15.0        # s each side: a bench row lasts; a stack breaks up
+SIDE_SHARE = 0.5        # share of that time spent in a row
+SIDE_MIN_SEEN = 6
+VERSION = 6
 
 
 # ---------- detector ----------
@@ -340,6 +349,73 @@ def travels(steps: list[dict], ids: list[list[int]], window: float = TRAVEL_WIND
     return out
 
 
+def sideline_groups(steps: list[dict], ids: list[list[int]], why: list[list[str]], teams: dict,
+                    min_group: int = SIDE_GROUP, hold: float = SIDE_HOLD) -> list[np.ndarray]:
+    """Who stands in a sideline group: a row of people shoulder to shoulder along a roughly level
+    line (a team's bench, spectators), mostly one team or none, and staying in such a row for most
+    of the +-hold seconds around. A stack also lines up, but it is both teams mixed and breaks up
+    within seconds."""
+    rng = np.random.default_rng(0)
+    member = []
+    for st, row, ws in zip(steps, ids, why):
+        flag = np.zeros(len(row), bool)
+        use = [k for k, w in enumerate(ws) if w != "beside the camera"]
+        if len(use) >= min_group:
+            b = np.asarray(st["boxes"])[use]
+            x, y, h = (b[:, 0] + b[:, 2]) / 2, b[:, 3], np.maximum(b[:, 3] - b[:, 1], 1.0)
+            free = np.ones(len(use), bool)
+            for _ in range(4):  # a few rows per frame at most
+                best = None
+                idx = np.flatnonzero(free)
+                if len(idx) < min_group:
+                    break
+                for _ in range(150):
+                    i, j = rng.choice(idx, 2, replace=False)
+                    dx, dy = x[j] - x[i], y[j] - y[i]
+                    hh = (h[i] + h[j]) / 2
+                    if abs(dx) < 1e-6 or abs(dy / dx) > SIDE_SLOPE or abs(dx) > 4 * hh:
+                        continue
+                    n = np.hypot(dx, dy)
+                    d = np.abs(dy * (x[idx] - x[i]) - dx * (y[idx] - y[i])) / n
+                    inl = idx[d < SIDE_OFF * h[idx]]
+                    # along the line, split where neighbours are far apart
+                    order = inl[np.argsort(x[inl])]
+                    runs, cur = [], [order[0]]
+                    for a, c in zip(order[:-1], order[1:]):
+                        if np.hypot(x[c] - x[a], y[c] - y[a]) > SIDE_GAP * (h[a] + h[c]) / 2:
+                            runs.append(cur)
+                            cur = []
+                        cur.append(c)
+                    runs.append(cur)
+                    run = max(runs, key=len)
+                    if len(run) >= min_group and (best is None or len(run) > len(best)):
+                        best = run
+                if best is None:
+                    break
+                free[best] = False
+                tm = [teams.get(row[use[k]]) for k in best]
+                known = [t for t in tm if t]
+                pure = not known or max(known.count("A"), known.count("B")) >= SIDE_PURE * len(known)
+                if pure:
+                    flag[[use[k] for k in best]] = True
+        member.append(flag)
+    # persistence: in a row for most of the time around
+    hist: dict[int, list] = {}
+    for st, row, f in zip(steps, ids, member):
+        for tid, v in zip(row, f):
+            hist.setdefault(tid, []).append((st["t"], v))
+    hist = {k: np.array(v, float) for k, v in hist.items()}
+    out = []
+    for st, row in zip(steps, ids):
+        v = np.zeros(len(row), bool)
+        for k, tid in enumerate(row):
+            hv = hist[tid]
+            near = hv[np.abs(hv[:, 0] - st["t"]) <= hold]
+            v[k] = len(near) >= SIDE_MIN_SEEN and near[:, 1].mean() >= SIDE_SHARE
+        out.append(v)
+    return out
+
+
 def motion_state(person: dict, min_h: float) -> Optional[str]:
     """"moving" (faster than a brisk walk), "still", or None when we can't tell: the person is
     too small for their speed to be measured (box wobble), or wasn't followed long enough."""
@@ -396,6 +472,11 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
         order = [0, 1] if counts[0] >= counts[1] else [1, 0]
         teams = {i: (None if v is None else "AB"[order.index(v)]) for i, v in teams.items()}
         centers = centers[order]
+
+    # sideline groups: people standing in a row along the sideline are not playing
+    if SIDELINE:
+        side = sideline_groups(steps, ids, why, teams)
+        why = [[w or ("sideline" if f else "") for w, f in zip(ws, fs)] for ws, fs in zip(why, side)]
 
     # 7 on 7: a team can't have more than 7 on the field, so the extras with the least
     # movement are bystanders. How many extras there were is kept: a crowd walking on or
@@ -628,7 +709,8 @@ def load(game_id: int) -> Optional[dict]:
     return json.loads(p.read_text()) if p.exists() else None
 
 
-OFF_LABEL = {"beside the camera": "near", "far edge": "far", "standing still": "still", "over 7": "8+"}
+OFF_LABEL = {"beside the camera": "near", "far edge": "far", "standing still": "still", "over 7": "8+",
+             "sideline": "side"}
 
 
 def draw(frame: np.ndarray, sample: dict, team_rgb: dict, lines: list = ()) -> np.ndarray:

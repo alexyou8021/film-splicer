@@ -109,6 +109,10 @@ counts how many of each team are on the field in view. Someone counts as off the
   ends at the far side (`far`);
 - they stay on the same spot of ground for most of 40 seconds (`still`): spectators,
   sideline players, other fields. A stack holds still too, but rarely that long;
+- they stand in a **sideline group** (`side`): 5 or more people in a row, each within 3 body
+  heights of the next, mostly in one team's jerseys (or none known), and in such a row for
+  at least half of the 30 seconds around. A team's bench and spectators line up like that;
+  a stack lines up too, but it's both teams mixed and breaks up within seconds;
 - their team already has 7 on the field: the extras with the least movement, then the
   farthest away, are dropped (`8+`).
 
@@ -136,8 +140,11 @@ rating once `players` has run (and at `/api/games/{id}/activity/at` and `/rating
   heights of ground within 5 seconds either side (people standing at the field's edge don't
   count, and neither does the wobble of a far-away detection box), with no cap at 7. More
   than 7 of a team for a few seconds is shaded as a hint that play might be stopped (a crowd
-  walking on after a score). On the test footage it still fires during play, mostly because
-  people walking along the sideline are counted too.
+  walking on after a score). Taking sideline groups out roughly halved how often it fires
+  during play on the test footage (Parts 3-5: 161/129/166 s of about 305 down to 74/84/98),
+  but it still does: people standing loosely near the camera, or walking along with the
+  play, aren't in a tidy row. It sometimes takes out a real player near the far sideline
+  (Part 3's typical on-field count dropped by about one a team).
 - **far players' speed**: the three fastest of the far players (1-8% of the frame height),
   body heights per second, as a 5 s median. Over 0.7 means play is on. Near the camera stand
   subs and the sideline; far away is the field. On one test clip this told active from
