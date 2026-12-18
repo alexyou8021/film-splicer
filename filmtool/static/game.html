@@ -16,16 +16,14 @@
   <div id="message" aria-live="polite"></div>
   <section class="card">
     <video id="video" controls preload="metadata"></video>
-    <canvas id="timeline" height="40" role="img" aria-label="Timeline of activity. Click to jump."></canvas>
-    <div class="legend small muted">
-      <span><i class="sw act"></i>activity</span>
+    <div class="metric-toggles small">
+      <span class="muted">Show:</span>
+      <label><input type="checkbox" data-metric="activity" checked> Activity</label>
+      <label><input type="checkbox" data-metric="speed" checked> Speed</label>
+      <label><input type="checkbox" data-metric="motion" checked> Motion</label>
+      <label><input type="checkbox" data-metric="count" checked> Player count</label>
     </div>
-    <div id="ratingsBox" hidden>
-      <canvas id="ratings" role="img" aria-label="Per second: share of each team's players moving, and the far players' speed. Click to jump."></canvas>
-      <div id="ratingsNow" class="small" aria-live="off"></div>
-      <p id="ratingsAccuracy" class="small"></p>
-    </div>
-    <p id="ratingsHint" class="small muted" hidden></p>
+    <div id="metrics"></div>
   </section>
 
   <section class="card">

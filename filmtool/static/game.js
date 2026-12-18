@@ -4,11 +4,9 @@
 
 const gameId = Number(new URLSearchParams(location.search).get("id"));
 const video = $("video");
-const canvas = $("timeline");
 let data = null;
-let activity = [];
-let ratings = null;     // per second: A_motion, B_motion, far_speed_5s (and team colors)
-const ratingsCanvas = $("ratings");
+let activity = null;    // from /activity: smoothed score per second and the quiet/busy levels
+let ratings = null;     // from /ratings: per second motion, speed and counts, team colors, accuracy
 let pollTimer = null;
 
 const TYPE = { goal: "Goal", turnover: "Turnover", pull: "Pull" };
@@ -39,17 +37,12 @@ async function load() {
   }
 }
 async function loadActivity() {
-  activity = (await api("GET", `/api/games/${gameId}/activity`)).motion || [];
+  try { activity = await api("GET", `/api/games/${gameId}/activity`); } catch (e) { activity = null; }
   try {
     const r = await api("GET", `/api/games/${gameId}/ratings`);
     ratings = r.far_speed_5s && r.far_speed_5s.length ? r : null;
     if (r.far_active) FAR_ON = r.far_active;
   } catch (e) { ratings = null; }
-  $("ratingsBox").hidden = !ratings;
-  if (ratings) showAccuracy();
-  $("ratingsHint").hidden = !!ratings;
-  $("ratingsHint").textContent = ratings ? "" :
-    `Player ratings (each team moving, far players' speed) appear here after: python -m filmtool players ${gameId}`;
   draw();
 }
 
@@ -141,11 +134,114 @@ function renderSuggestion(s) {
 }
 
 async function act(fn) {
-  try { await fn(); message("", ""); await load(); if (ratings) await loadActivity(); } catch (e) { message("err", e.message); }
+  try { await fn(); message("", ""); await load(); await loadActivity(); } catch (e) { message("err", e.message); }
 }
 function seek(t) { video.currentTime = Math.max(0, t); video.play().catch(() => {}); }
 
-// ---------- timeline ----------
+// ---------- metrics ----------
+// Four panels, each with its own chart, its value at the playhead, and a note. Each one is
+// shown (or turned off) on its own, and says so when it hasn't been measured.
+const FAR_MAX = 2;
+let FAR_ON = 0.7;       // replaced by the server's threshold
+const SHOWN_KEY = "filmtool.metrics";
+const shown = Object.assign({ activity: true, speed: true, motion: true, count: true },
+  JSON.parse(localStorage.getItem(SHOWN_KEY) || "{}"));
+
+function rgb(c, fallback) { return c ? `rgb(${c[0]},${c[1]},${c[2]})` : fallback; }
+// lines use fixed, easy-to-tell-apart colors; the team's jersey color is shown as a chip by its name
+function teamColor(k) { return k === "A" ? "#2f6fd6" : "#e07b22"; }
+function jersey(k) {
+  const c = ratings && ratings.teams && ratings.teams[k];
+  return c ? el("i", { class: "sw jersey", title: "jersey color", style: `background:${rgb(c)}` }) : "";
+}
+const fmt2 = (v) => (v === null || v === undefined ? "–" : v.toFixed(2));
+const fmt0 = (v) => (v === null || v === undefined ? "–" : String(Math.round(v)));
+const swatch = (c) => el("i", { class: "sw", style: `background:${c}` });
+const playersMissing = () =>
+  `Not measured yet. It needs the players step: python -m filmtool players ${gameId}`;
+
+function activityLevels() {
+  const xs = (activity && activity.smoothed) || [];
+  const lv = (activity && activity.levels) || {};
+  const span = (lv.active - lv.quiet) || 1;
+  return xs.map((v) => (v === null ? null : (v - (lv.quiet || 0)) / span));
+}
+
+const METRICS = {
+  activity: {
+    title: "Activity",
+    ready: () => activityLevels().length > 0,
+    missing: () => "Not measured yet. Press Analyze.",
+    chart: () => ({ max: 1.5, areas: [{ ys: activityLevels(), color: "#c9d2cc" }], guides: [1] }),
+    now: (i) => {
+      const v = activityLevels()[i], lv = activity.levels || {}, raw = (activity.smoothed || [])[i];
+      const label = raw === undefined || raw === null ? "" : raw >= lv.enter ? "busy" : raw >= lv.exit ? "in between" : "quiet";
+      return [fmt2(v), label ? ` (${label})` : ""];
+    },
+    note: () => "Movement in the picture. 0 = this video's typical quiet level, 1 = its typical busy level (dashed).",
+  },
+  speed: {
+    title: "Speed of far players",
+    ready: () => !!ratings,
+    missing: playersMissing,
+    chart: () => ({ max: FAR_MAX, areas: [{ ys: ratings.far_speed_5s, color: "#8fd1a8" }], guides: [FAR_ON], band: FAR_ON }),
+    now: (i) => {
+      const v = ratings.far_speed_5s[i];
+      return [fmt2(v), " body heights/s", v === null || v === undefined ? " (can't tell)" : v > FAR_ON ? " (play on)" : " (calm)"];
+    },
+    note: () => accuracyText(),
+  },
+  motion: {
+    title: "Motion",
+    ready: () => !!ratings,
+    missing: playersMissing,
+    chart: () => ({ max: 1, lines: [{ ys: ratings.A_motion, color: teamColor("A") }, { ys: ratings.B_motion, color: teamColor("B") }] }),
+    now: (i) => [swatch(teamColor("A")), "A", jersey("A"), ` ${fmt2(ratings.A_motion[i])}`, "  ", swatch(teamColor("B")), "B", jersey("B"), ` ${fmt2(ratings.B_motion[i])}`],
+    note: () => "Share of each team's players on the field who are moving (faster than a brisk walk), 0 to 1, "
+      + "out of those near enough to tell.",
+  },
+  count: {
+    title: "Player count",
+    ready: () => !!ratings,
+    missing: playersMissing,
+    chart: () => ({ max: 8, lines: [{ ys: ratings.A, color: teamColor("A") }, { ys: ratings.B, color: teamColor("B") }], guides: [7] }),
+    now: (i) => [swatch(teamColor("A")), "A", jersey("A"), ` ${fmt0(ratings.A[i])}`, "  ", swatch(teamColor("B")), "B", jersey("B"), ` ${fmt0(ratings.B[i])}`],
+    note: () => "Players of each team on the field in view (at most 7 a side, dashed). The camera rarely sees everyone.",
+  },
+};
+
+function accuracyText() {
+  const a = ratings && ratings.accuracy;
+  const what = `Body heights per second of the 3 fastest far players, 5 s median; over ${FAR_ON} (dashed) = play on. `;
+  if (!a || !a.points) return what + "Accuracy: mark or detect points to compare against.";
+  const p = (v) => (v === null ? "–" : v + "%");
+  return what + `Accuracy against this game's ${a.points} points: inside points ${p(a.in_points_right)} called play on, `
+    + `outside ${p(a.outside_right)} called calm, ${p(a.unmeasured)} unmeasured (3 s around each start and end left out).`;
+}
+
+// build the panels once
+const panels = {};
+for (const [key, m] of Object.entries(METRICS)) {
+  const cv = el("canvas", { class: "metric-chart", role: "img", "aria-label": m.title + " over the game. Click to jump." });
+  const now = el("span", { class: "metric-now" });
+  const note = el("p", { class: "metric-note small muted" });
+  const box = el("div", { class: "metric" }, el("div", { class: "metric-head" }, el("strong", {}, m.title), now), cv, note);
+  cv.addEventListener("click", (e) => {
+    const r = cv.getBoundingClientRect();
+    seek(((e.clientX - r.left) / r.width) * (video.duration || data.game.duration));
+  });
+  panels[key] = { box, cv, now, note };
+  $("metrics").append(box);
+}
+for (const cb of document.querySelectorAll(".metric-toggles input")) {
+  cb.checked = shown[cb.dataset.metric] !== false;
+  cb.addEventListener("change", () => {
+    shown[cb.dataset.metric] = cb.checked;
+    localStorage.setItem(SHOWN_KEY, JSON.stringify(shown));
+    draw();
+  });
+}
+
 let queued = false;
 function draw() {
   if (queued) return;
@@ -153,55 +249,41 @@ function draw() {
   requestAnimationFrame(() => { queued = false; drawNow(); });
 }
 function drawNow() {
-  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
-  canvas.width = w * dpr; canvas.height = h * dpr;
-  const ctx = canvas.getContext("2d");
-  ctx.scale(dpr, dpr);
   const dur = video.duration || (data && data.game.duration) || 1;
-  const x = (t) => (t / dur) * w;
-  if (activity.length) {
-    const max = [...activity].sort((a, b) => a - b)[Math.floor(activity.length * 0.98)] || 1;
-    ctx.fillStyle = "#d5dbd7";
-    ctx.beginPath(); ctx.moveTo(0, h);
-    activity.forEach((v, i) => ctx.lineTo(x(i), h - Math.min(1, v / max) * (h - 4)));
-    ctx.lineTo(x(activity.length), h); ctx.closePath(); ctx.fill();
+  const i = Math.floor(video.currentTime || 0);
+  for (const [key, m] of Object.entries(METRICS)) {
+    const p = panels[key];
+    p.box.hidden = !shown[key];
+    if (!shown[key]) continue;
+    const ready = m.ready();
+    p.cv.hidden = !ready;
+    if (!ready) {
+      p.now.replaceChildren();
+      p.note.textContent = m.missing();
+      continue;
+    }
+    drawChart(p.cv, m.chart(), dur);
+    p.now.replaceChildren(` at ${mins(i)}: `, ...m.now(i));
+    p.note.textContent = m.note();
   }
-  ctx.fillStyle = "#111";
-  ctx.fillRect(x(video.currentTime || 0) - 1, 0, 2, h);
-  if (ratings) drawRatings(dur);
 }
 
-// Three lanes, one per rating. Gaps where nothing could be measured.
-const FAR_MAX = 2;
-let FAR_ON = 0.7;       // replaced by the server's threshold
-function rgb(c, fallback) { return c ? `rgb(${c[0]},${c[1]},${c[2]})` : fallback; }
-function lanes() {
-  const t = ratings.teams || {};
-  return [
-    { key: "A_motion", label: "Team A moving", max: 1, fill: rgb(t.A, "#4a7bd0") },
-    { key: "B_motion", label: "Team B moving", max: 1, fill: rgb(t.B, "#d07a4a") },
-    { key: "far_speed_5s", label: "Far players' speed", max: FAR_MAX, fill: "#8fd1a8", on: FAR_ON },
-    { keys: ["A", "B"], label: "Players on field (A, B)", max: 7, colors: [rgb(t.A, "#4a7bd0"), rgb(t.B, "#d07a4a")] },
-  ];
-}
-function drawRatings(dur) {
-  const c = ratingsCanvas, dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+// areas: filled step areas; lines: step lines (with a dark underlay so light jersey colors show);
+// guides: dashed horizontal lines; band: light background where the first area is above it.
+// Gaps (null) are left empty.
+function drawChart(c, spec, dur) {
+  const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
   c.width = w * dpr; c.height = h * dpr;
   const ctx = c.getContext("2d");
   ctx.scale(dpr, dpr);
-  const L = lanes(), x = (t) => (t / dur) * w, lh = h / L.length;
-  L.forEach((lane, k) => {
-    const top = k * lh + 3, base = (k + 1) * lh - 2, span = base - top;
-    const y = (v) => base - Math.min(1, v / lane.max) * span;
-    if (lane.keys) { drawCountLane(ctx, lane, x, y, w, top, base); return; }
-    const ys = ratings[lane.key] || [];
-    // where play is on by far speed: a light band behind the lane
-    if (lane.on !== undefined) {
-      ctx.fillStyle = "#eef8f1";
-      ys.forEach((v, i) => { if (v !== null && v > lane.on) ctx.fillRect(x(i), top, x(i + 1) - x(i) + 0.5, span); });
-    }
-    // filled area, broken at gaps
-    ctx.fillStyle = lane.fill; ctx.strokeStyle = "rgba(0,0,0,.45)"; ctx.lineWidth = 1;
+  const x = (t) => (t / dur) * w, top = 3, base = h - 2;
+  const y = (v) => base - Math.max(0, Math.min(1, v / spec.max)) * (base - top);
+  if (spec.band !== undefined && spec.areas) {
+    ctx.fillStyle = "#eef8f1";
+    spec.areas[0].ys.forEach((v, i) => { if (v !== null && v > spec.band) ctx.fillRect(x(i), top, x(i + 1) - x(i) + 0.5, base - top); });
+  }
+  for (const a of spec.areas || []) {
+    ctx.fillStyle = a.color; ctx.strokeStyle = "rgba(0,0,0,.35)"; ctx.lineWidth = 1;
     let run = [];
     const flush = () => {
       if (!run.length) return;
@@ -210,80 +292,26 @@ function drawRatings(dur) {
       ctx.lineTo(x(run[run.length - 1][0] + 1), base); ctx.closePath(); ctx.fill(); ctx.stroke();
       run = [];
     };
-    ys.forEach((v, i) => (v === null ? flush() : run.push([i, v])));
+    a.ys.forEach((v, i) => (v === null || v === undefined ? flush() : run.push([i, v])));
     flush();
-    if (lane.on !== undefined) {
-      ctx.setLineDash([4, 3]); ctx.strokeStyle = "#555";
-      ctx.beginPath(); ctx.moveTo(0, y(lane.on)); ctx.lineTo(w, y(lane.on)); ctx.stroke(); ctx.setLineDash([]);
+  }
+  for (const l of spec.lines || []) {
+    for (const [color, width] of [[l.color, 2]]) {
+      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
+      let pen = false;
+      l.ys.forEach((v, i) => {
+        if (v === null || v === undefined) { pen = false; return; }
+        if (!pen) { ctx.moveTo(x(i), y(v)); pen = true; } else ctx.lineTo(x(i), y(v));
+        ctx.lineTo(x(i + 1), y(v));
+      });
+      ctx.stroke();
     }
-    ctx.strokeStyle = "#e3e6e4";
-    ctx.beginPath(); ctx.moveTo(0, base + 1); ctx.lineTo(w, base + 1); ctx.stroke();
-    ctx.font = "11px system-ui, sans-serif";
-    ctx.fillStyle = "rgba(255,255,255,.85)";
-    ctx.fillRect(2, top, ctx.measureText(lane.label).width + 6, 13);
-    ctx.fillStyle = "#333";
-    ctx.fillText(lane.label, 5, top + 10);
-  });
+  }
+  ctx.setLineDash([4, 3]); ctx.strokeStyle = "#666"; ctx.lineWidth = 1;
+  for (const g of spec.guides || []) { ctx.beginPath(); ctx.moveTo(0, y(g)); ctx.lineTo(w, y(g)); ctx.stroke(); }
+  ctx.setLineDash([]);
   ctx.fillStyle = "#111";
   ctx.fillRect(x(video.currentTime || 0) - 1, 0, 2, h);
-  showRatingsNow();
-}
-// two step lines (one per team), dashed guide at 7 a side
-function drawCountLane(ctx, lane, x, y, w, top, base) {
-  ctx.setLineDash([2, 3]); ctx.strokeStyle = "#bbb"; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(0, y(7)); ctx.lineTo(w, y(7)); ctx.stroke(); ctx.setLineDash([]);
-  lane.keys.forEach((key, j) => {
-    const ys = ratings[key] || [];
-    ctx.strokeStyle = lane.colors[j]; ctx.lineWidth = 2;
-    ctx.beginPath();
-    let pen = false;
-    ys.forEach((v, i) => {
-      if (v === null) { pen = false; return; }
-      if (!pen) { ctx.moveTo(x(i), y(v)); pen = true; } else ctx.lineTo(x(i), y(v));
-      ctx.lineTo(x(i + 1), y(v));
-    });
-    ctx.stroke();
-  });
-  ctx.strokeStyle = "rgba(0,0,0,.25)"; ctx.lineWidth = 0.5;
-  ctx.font = "11px system-ui, sans-serif";
-  ctx.fillStyle = "rgba(255,255,255,.85)";
-  ctx.fillRect(2, top, ctx.measureText(lane.label).width + 6, 13);
-  ctx.fillStyle = "#333"; ctx.fillText(lane.label, 5, top + 10);
-}
-function showAccuracy() {
-  const a = ratings.accuracy;
-  if (!a || !a.points) {
-    $("ratingsAccuracy").textContent = "Accuracy: mark or detect points to compare far players' speed against them.";
-    return;
-  }
-  const p = (v) => (v === null ? "–" : v + "%");
-  $("ratingsAccuracy").replaceChildren(
-    el("strong", {}, "Accuracy of far players' speed "),
-    `against this game's ${a.points} points: inside points ${p(a.in_points_right)} called play on (${a.in_points_seconds} s), `,
-    `outside points ${p(a.outside_right)} called calm (${a.outside_seconds} s), ${p(a.unmeasured)} unmeasured. `,
-    el("span", { class: "muted" }, "Seconds within 3 s of a point's start or end are left out. Only as right as the points are: correct them and this updates."));
-}
-function showRatingsNow() {
-  const i = Math.floor(video.currentTime || 0);
-  const fmt = (v) => (v === null || v === undefined ? "–" : v.toFixed(2));
-  const cnt = (v) => (v === null || v === undefined ? "–" : String(Math.round(v)));
-  const far = ratings.far_speed_5s[i];
-  const state = far === null || far === undefined ? "can't tell" : far > FAR_ON ? "play on" : "calm";
-  const part = (label, v, note) => el("span", { class: "rating" }, el("strong", {}, label + " "), fmt(v), note ? ` (${note})` : "");
-  $("ratingsNow").replaceChildren(
-    `At ${mins(i)}: `,
-    part("Team A moving", ratings.A_motion[i]), " · ",
-    part("Team B moving", ratings.B_motion[i]), " · ",
-    part("Far players' speed", far, state), " · ",
-    el("span", { class: "rating" }, el("strong", {}, "On field "),
-      `A ${cnt(ratings.A[i])}, B ${cnt(ratings.B[i])}`),
-    el("span", { class: "muted" }, ` — share 0–1 of players near enough to tell; speed in body heights/s, over ${FAR_ON} = play on`));
-}
-for (const cv of [canvas, ratingsCanvas]) {
-  cv.addEventListener("click", (e) => {
-    const r = cv.getBoundingClientRect();
-    seek(((e.clientX - r.left) / r.width) * (video.duration || data.game.duration));
-  });
 }
 video.addEventListener("timeupdate", draw);
 video.addEventListener("loadedmetadata", draw);
