@@ -95,6 +95,43 @@ This uses the same endpoints as UltiAnalytics' own web app; they aren't a docume
 public API and could change. Server endpoints: `POST /api/stats/games`,
 `GET|POST|DELETE /api/games/{id}/stats`, `POST /api/games/{id}/stats/sync`.
 
+## Players, teams and field lines (experimental)
+
+```bash
+filmtool players GAME --frames 0:05,1:20      # also writes check images for those moments
+```
+
+About twice a second it finds people (YOLOX, an off-the-shelf detector; the model is
+downloaded on first use), follows them, sorts them into two teams by jersey color, and
+counts how many of each team are on the field in view. Someone counts as off the field if:
+
+- they're so big they must be right next to the camera (`near`), or stand where the grass
+  ends at the far side (`far`);
+- they stay on the same spot of ground for most of 40 seconds (`still`): spectators,
+  sideline players, other fields. A stack holds still too, but rarely that long;
+- their team already has 7 on the field: the extras with the least movement, then the
+  farthest away, are dropped (`8+`).
+
+Field lines are found from paint color (red/orange paint), joined across worn patches, and
+kept only if they stay in the same place on the ground over several seconds. Lines far
+from the camera are too thin to see at 720p, so mostly the nearer lines are found. They're
+drawn on the check images but not used for anything yet.
+
+**Motion**: each person's speed over the ground (camera movement taken out), in body
+heights per second (about 1.7 m/s each). Per second it reports how many on-field players
+are moving and how fast the three fastest are. Only people at least ~30 px tall count, as
+the boxes of tiny far-away people wobble too much.
+
+It also lists **hints** that a point just ended or is about to start:
+
+- **nobody running**: the three fastest players stay under 0.6 body heights per second for
+  3+ seconds. In a point someone nearly always runs; lineups and walking back don't. On the
+  test footage this never fired during play and did fire on lineups.
+- **influx / exodus**: the number of people in view jumping or dropping by a lot.
+- **more than 7 a side**: clearly more "players" than usual for this video, for a few seconds.
+
+These are hints, not answers: the crowd ones still go off during play now and then.
+
 ## Hosting: page on GitHub Pages, server on Render
 
 GitHub Pages can only host static files, so the page lives there and the server

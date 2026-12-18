@@ -261,15 +261,24 @@ def cmd_players(args):
         out = Path(args.out or db.data_dir() / "players" / f"{args.game}_frames")
         out.mkdir(parents=True, exist_ok=True)
         by_t = {s["t"]: s for s in r["samples"]}
+        lines = {x["t"]: x["lines"] for x in r["lines"]}
         for ft, frame in r["_frames"].items():
             f = out / f"{_clock(ft).replace(':', '-')}.jpg"
-            cv2.imwrite(str(f), players.draw(frame, by_t[ft], {k: t[k] for k in "AB"}))
+            cv2.imwrite(str(f), players.draw(frame, by_t[ft], {k: t[k] for k in "AB"}, lines.get(ft, ())))
         print(f"Check images: {out}")
     c = r["counts"]
-    print("Players on the field in view, per second (A, B, team unsure):")
+    print("Players on the field in view (at most 7 a side), people in view in all, and extras over 7 a side:")
     for s in range(0, len(c["A"]), args.every):
         if c["A"][s] is not None:
-            print(f"  {_clock(s):>7}  A {c['A'][s]:4.1f}  B {c['B'][s]:4.1f}  ? {c['unknown'][s]:4.1f}")
+            print(f"  {_clock(s):>7}  A {c['A'][s]:4.1f}  B {c['B'][s]:4.1f}  ? {c['unknown'][s]:4.1f}"
+                  f"   in view {c['people'][s]:4.1f}  extras {c['extra'][s]:4.1f}"
+                  f"   moving {c['moving'][s]:4.1f}  3 fastest {c['fastest'][s]:4.2f} body heights/s")
+    print(f"Field lines found in {len(r['lines'])} of {len(r['samples'])} samples.")
+    if r["changes"]:
+        print("Crowd changes (a point may have ended or be about to start; hints, not answers):")
+        for ch in r["changes"]:
+            what = f"for {ch['change']:.0f} s" if ch["kind"] == "nobody running" else f"{ch['change']:+.1f} people"
+            print(f"  {_clock(ch['t']):>7}  {ch['kind']} ({what})")
 
 
 def main(argv=None):

@@ -34,7 +34,14 @@ MIN_SCORE = 0.35
 TOO_CLOSE = 0.30        # box taller than this share of the frame: beside the camera, on the sideline
 FAR_EDGE = 10           # px: feet this close to where the grass ends: beyond the field
 SAMPLE_FPS = 2.0
-VERSION = 1
+STILL_WINDOW = 20.0     # s each side: a stack can hold for 20-30 s; spectators stay for minutes
+STILL_RADIUS = 0.4      # body heights: "the same spot"
+STILL_SHARE = 0.85      # share of that time spent on the spot
+MOVING = 0.6            # body heights per second: faster than this is moving (a brisk walk and up)
+SPEED_MIN_H = 30 / 720  # share of frame height: smaller people's speeds are mostly box jitter
+CALM = 0.6              # the 3 fastest averaging under this (body heights/s) for 5 s: nobody is running
+PER_TEAM = 7
+VERSION = 2
 
 
 # ---------- detector ----------
@@ -197,28 +204,45 @@ def _match(tracks: list[Track], boxes: np.ndarray, shift: tuple[float, float], s
 
 # ---------- the whole pass ----------
 
-def analyze_players(path: str, sample_fps: float = SAMPLE_FPS, detector: Optional[Detector] = None,
-                    progress: Optional[Callable[[float], None]] = None, keep_frames: tuple = ()) -> dict:
+def scan(path: str, sample_fps: float = SAMPLE_FPS, detector: Optional[Detector] = None,
+         progress: Optional[Callable[[float], None]] = None, keep_frames: tuple = ()) -> tuple[list[dict], dict]:
+    """The slow part: people, jersey colors, field lines and camera position at each sample."""
+    from . import field as fieldlines
     duration = probe(path)["duration"]
     det = detector or Detector()
-    tracks: list[Track] = []
-    samples = []      # (step, time, [(track id, box, on_field, why)])
-    frames = {}
-    prev_small = None
-    next_id = 0
-    for step, (t, frame) in enumerate(iter_frames_bgr(path, sample_fps)):
+    steps, frames = [], {}
+    prev_small, cam = None, np.zeros(2)
+    for t, frame in iter_frames_bgr(path, sample_fps):
         small = cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2GRAY)
-        shift = (0.0, 0.0)
         if prev_small is not None:
             sx, sy = camera_shift(prev_small, small, np.zeros((180, 320, 2), np.float32))
-            shift = (sx * frame.shape[1] / 320, sy * frame.shape[0] / 180)
+            cam = cam + (sx * frame.shape[1] / 320, sy * frame.shape[0] / 180)
         prev_small = small
         boxes, _ = det.people(frame)
         top = grass_top(frame)
+        why = [on_field(b, frame.shape[0], top)[1] for b in boxes]
+        colors = [jersey_color(frame, b) if not w else None for b, w in zip(boxes, why)]
+        steps.append({"t": round(t, 2), "cam": cam.copy(), "boxes": boxes, "why": why, "colors": colors,
+                      "lines": fieldlines.paint_segments(frame, boxes, top), "size": frame.shape[:2]})
+        if any(abs(t - k) < 0.5 / sample_fps for k in keep_frames):
+            frames[round(t, 2)] = frame.copy()
+        if progress and duration:
+            progress(min(1.0, t / duration))
+    return steps, frames
+
+
+def _track(steps: list[dict]) -> list[list[int]]:
+    """Track id of every detection, step by step."""
+    tracks: list[Track] = []
+    ids, next_id = [], 0
+    prev_cam = None
+    for step, st in enumerate(steps):
+        shift = (0.0, 0.0) if prev_cam is None else tuple(st["cam"] - prev_cam)
+        prev_cam = st["cam"]
         live = [tr for tr in tracks if step - tr.last <= 3]
-        matched = _match(live, boxes, shift, step)
-        seen = []
-        for bi, b in enumerate(boxes):
+        matched = _match(live, st["boxes"], shift, step)
+        row = []
+        for bi, b in enumerate(st["boxes"]):
             if bi in matched:
                 tr = live[matched[bi]]
             else:
@@ -226,27 +250,102 @@ def analyze_players(path: str, sample_fps: float = SAMPLE_FPS, detector: Optiona
                 next_id += 1
                 tracks.append(tr)
             tr.box, tr.last = b, step
-            ok, why = on_field(b, frame.shape[0], top)
-            tr.on_field.append(ok)
-            c = jersey_color(frame, b) if ok else None
-            if c is not None:
-                tr.colors.append(c)
-            seen.append((tr.id, b.round(1).tolist(), ok, why))
-        samples.append((step, round(t, 2), seen))
-        if any(abs(t - k) < 0.5 / sample_fps for k in keep_frames):
-            frames[round(t, 2)] = frame.copy()
-        if progress and duration:
-            progress(min(1.0, t / duration))
+            row.append(tr.id)
+        ids.append(row)
+    return ids
 
-    # teams: cluster the tracks' typical jersey colors (one vote per track, not per frame)
-    by_id = {tr.id: tr for tr in tracks}
-    track_colors = {tr.id: np.median(tr.colors, 0) for tr in tracks if len(tr.colors) >= 2}
-    teams, distinct = {}, 0.0
-    centers = None
+
+def stillness(steps: list[dict], window: float = STILL_WINDOW) -> list[np.ndarray]:
+    """For each detection, the share of samples within +-window seconds in which someone of the
+    same size stands on the same spot of the ground (allowing for the camera moving).
+
+    Spectators, sideline players and people on other fields stay put for many seconds; players
+    in a point keep moving (even a stack only holds still for a few seconds), so they score low.
+    Works from detections, not tracks, so it doesn't care when the tracker swaps identities."""
+    feet = []
+    for st in steps:
+        b = st["boxes"].reshape(-1, 4)
+        feet.append(np.stack([(b[:, 0] + b[:, 2]) / 2 - st["cam"][0], b[:, 3] - st["cam"][1],
+                              b[:, 3] - b[:, 1]], 1) if len(b) else np.zeros((0, 3)))
+    ts = np.array([st["t"] for st in steps])
+    out = []
+    for i, f in enumerate(feet):
+        if not len(f):
+            out.append(np.zeros(0))
+            continue
+        near = [j for j in np.where(np.abs(ts - ts[i]) <= window)[0] if j != i]
+        if len(near) < 4 or ts[near].max() - ts[near].min() < window:   # too close to an end of the video
+            out.append(np.full(len(f), np.nan))
+            continue
+        hits = np.zeros(len(f))
+        for j in near:
+            g = feet[j]
+            if not len(g):
+                continue
+            d = np.linalg.norm(f[:, None, :2] - g[None, :, :2], axis=2)
+            ratio = g[None, :, 2] / np.maximum(f[:, None, 2], 1)
+            same = (d < STILL_RADIUS * np.maximum(f[:, None, 2], 12)) & (ratio > 0.7) & (ratio < 1.4)
+            hits += same.any(1)
+        out.append(hits / len(near))
+    return out
+
+
+def speeds(steps: list[dict], ids: list[list[int]], span: float = 1.0) -> list[np.ndarray]:
+    """How fast each detected person moves over the ground, in body heights per second
+    (1 is about 1.7 m/s: a jog; walking is about 0.8), with the camera's movement taken out.
+    Measured on their track over about +-span seconds; NaN when the track is too short."""
+    pos: dict[int, list] = {}
+    for st, row in zip(steps, ids):
+        for tid, b in zip(row, st["boxes"]):
+            pos.setdefault(tid, []).append((st["t"], (b[0] + b[2]) / 2 - st["cam"][0], b[3] - st["cam"][1],
+                                            b[3] - b[1]))
+    out = []
+    for st, row in zip(steps, ids):
+        v = np.full(len(row), np.nan)
+        for k, tid in enumerate(row):
+            tr = np.array(pos[tid])
+            near = tr[np.abs(tr[:, 0] - st["t"]) <= span + 1e-6]
+            if len(near) < 2 or near[-1, 0] - near[0, 0] < span:
+                continue
+            dist = np.hypot(np.diff(near[:, 1]), np.diff(near[:, 2])).sum()
+            v[k] = dist / np.median(near[:, 3]) / (near[-1, 0] - near[0, 0])
+        out.append(v)
+    return out
+
+
+def analyze_players(path: str, sample_fps: float = SAMPLE_FPS, detector: Optional[Detector] = None,
+                    progress: Optional[Callable[[float], None]] = None, keep_frames: tuple = ()) -> dict:
+    steps, frames = scan(path, sample_fps, detector, progress, keep_frames)
+    r = summarize(steps, probe(path)["duration"], sample_fps)
+    r["_frames"] = frames
+    return r
+
+
+def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS) -> dict:
+    from . import field as fieldlines
+    ids = _track(steps)
+    still = stillness(steps)
+    lines = fieldlines.field_lines(steps)
+    speed = speeds(steps, ids)
+
+    # who is off the field: beside the camera, at the far edge, or standing still for a long time
+    why = []
+    for st, s_ in zip(steps, still):
+        why.append([w or ("standing still" if v >= STILL_SHARE else "") for w, v in zip(st["why"], s_)])
+
+    # teams: cluster the tracks' typical jersey colors (one vote per track, not per frame),
+    # using only people on the field
+    colors: dict[int, list] = {}
+    for st, row, ws in zip(steps, ids, why):
+        for tid, c, w in zip(row, st["colors"], ws):
+            if c is not None and not w:
+                colors.setdefault(tid, []).append(c)
+    track_colors = {i: np.median(c, 0) for i, c in colors.items() if len(c) >= 2}
+    teams, distinct, centers = {}, 0.0, None
     if len(track_colors) >= 4:
-        ids = list(track_colors)
-        centers, distinct = two_teams(np.array([track_colors[i] for i in ids]))
-        for i in ids:
+        tids = list(track_colors)
+        centers, distinct = two_teams(np.array([track_colors[i] for i in tids]))
+        for i in tids:
             d = np.linalg.norm(centers - track_colors[i], axis=1)
             # too far from both colors, or right between them: don't guess
             teams[i] = int(np.argmin(d)) if d.min() < 0.6 * distinct and d.max() > 1.3 * d.min() else None
@@ -256,16 +355,50 @@ def analyze_players(path: str, sample_fps: float = SAMPLE_FPS, detector: Optiona
         teams = {i: (None if v is None else "AB"[order.index(v)]) for i, v in teams.items()}
         centers = centers[order]
 
+    # 7 on 7: a team can't have more than 7 on the field, so the extras with the least
+    # movement are bystanders. How many extras there were is kept: a crowd walking on or
+    # off is a sign that a point just ended or is about to start.
+    samples, extra = [], []
+    for st, row, ws, s, sp in zip(steps, ids, why, still, speed):
+        people = [{"track": tid, "box": b.round(1).tolist(), "on_field": not w, "why": w,
+                   "team": teams.get(tid) if not w else None,
+                   "still": None if np.isnan(v) else round(float(v), 2),
+                   "speed": None if np.isnan(q) else round(float(q), 2)}
+                  for tid, b, w, v, q in zip(row, st["boxes"], ws, s, sp)]
+        over = 0
+        for k in "AB":
+            mine = [p for p in people if p["on_field"] and p["team"] == k]
+            if len(mine) > PER_TEAM:
+                over += len(mine) - PER_TEAM
+                # the stillest go first, then the smallest (farthest: other fields, the crowd)
+                mine.sort(key=lambda p: (-(p["still"] or 0), p["box"][3] - p["box"][1]))
+                for p in mine[:len(mine) - PER_TEAM]:
+                    p.update(on_field=False, why="over 7", team=None)
+        extra.append(over)
+        samples.append({"t": st["t"], "people": people})
+
     n_sec = int(np.ceil(duration)) or 1
-    per_sec = {k: [[] for _ in range(n_sec)] for k in ("A", "B", "unknown", "off")}
-    for step, t, seen in samples:
-        c = {"A": 0, "B": 0, "unknown": 0, "off": 0}
-        for tid, _, ok, _ in seen:
-            c["off" if not ok else (teams.get(tid) or "unknown")] += 1
-        s = min(int(t), n_sec - 1)
-        for k in c:
-            per_sec[k][s].append(c[k])
-    counts = {k: [round(float(np.mean(v)), 1) if v else None for v in vals] for k, vals in per_sec.items()}
+    keys = ("A", "B", "unknown", "off", "people", "extra", "moving", "speed", "fastest")
+    per_sec = {k: [[] for _ in range(n_sec)] for k in keys}
+    size_h = steps[0].get("size", (720, 1280))[0] if steps else 720
+    for smp, over in zip(samples, extra):
+        c = dict.fromkeys(keys, 0)
+        for p in smp["people"]:
+            c["off" if not p["on_field"] else (p["team"] or "unknown")] += 1
+        c["people"], c["extra"] = len(smp["people"]), over
+        # motion of the people on the field: how many are moving, their typical speed, and
+        # the three fastest (cutters, the mark, someone chasing the disc)
+        min_h = SPEED_MIN_H * size_h
+        v = sorted((p["speed"] for p in smp["people"] if p["on_field"] and p["speed"] is not None
+                    and p["box"][3] - p["box"][1] >= min_h), reverse=True)
+        c["moving"] = sum(1 for x in v if x > MOVING)
+        c["speed"] = float(np.median(v)) if v else 0.0
+        c["fastest"] = float(np.mean(v[:3])) if v else 0.0
+        sec = min(int(smp["t"]), n_sec - 1)
+        for k in keys:
+            per_sec[k][sec].append(c[k])
+    counts = {k: [round(float(np.mean(v)), 2 if k in ("speed", "fastest") else 1) if v else None for v in vals]
+              for k, vals in per_sec.items()}
 
     def lab_to_rgb(lab):
         px = np.uint8([[np.clip(lab, 0, 255)]])
@@ -277,11 +410,63 @@ def analyze_players(path: str, sample_fps: float = SAMPLE_FPS, detector: Optiona
                   "B": lab_to_rgb(centers[1]) if centers is not None else None,
                   "distinct": round(distinct, 1)},
         "counts": counts,
-        "samples": [{"t": t, "people": [{"track": tid, "box": b, "on_field": ok, "why": why,
-                                          "team": teams.get(tid) if ok else None}
-                                         for tid, b, ok, why in seen]} for _, t, seen in samples],
-        "_frames": frames,
+        "changes": crowd_changes(counts),
+        "lines": lines,
+        "samples": samples,
     }
+
+
+def crowd_changes(counts: dict, window: int = 8) -> list[dict]:
+    """Moments where the number of people in view jumps or drops a lot within a few seconds,
+    more than 7 a side seem to be on the field (crowds walking on or off), or nobody on the
+    field is running: a point probably just ended or is about to start. Hints, not answers.
+    For "nobody running", `change` is how many seconds it lasted."""
+    people = np.array([np.nan if v is None else v for v in counts["people"]], float)
+    extra = np.array([np.nan if v is None else v for v in counts["extra"]], float)
+    out = []
+    n = len(people)
+    for s in range(window, n - window):
+        before, after = np.nanmean(people[s - window:s]), np.nanmean(people[s:s + window])
+        if np.isnan(before) or np.isnan(after):
+            continue
+        jump = after - before
+        if abs(jump) >= max(4, 0.35 * max(before, after)):
+            out.append({"t": s, "kind": "influx" if jump > 0 else "exodus", "change": round(float(jump), 1)})
+    # the crowd at the far edge and neighbouring fields always add a few "extras"; what counts
+    # is clearly more than usual for this video, for a few seconds
+    if np.isfinite(extra).any():
+        usual = np.nanmedian(extra)
+        ok = np.where(np.isnan(extra), usual, extra)
+        smooth = np.convolve(ok, np.ones(3) / 3, mode="same")
+        for s in range(n):
+            if smooth[s] - usual >= 4:
+                out.append({"t": s, "kind": "more than 7 a side", "change": round(float(smooth[s] - usual), 1)})
+    # nobody running: in a point someone nearly always is (a cutter, the mark, a chase);
+    # lineups, walking back after a score and timeouts are calm
+    if "fastest" in counts:
+        fast = np.array([np.nan if v is None else v for v in counts["fastest"]], float)
+        if np.isfinite(fast).any():
+            ok = np.where(np.isnan(fast), np.nanmedian(fast), fast)
+            smooth = np.convolve(ok, np.ones(5) / 5, mode="same")
+            calm = smooth < CALM
+            s = 0
+            while s < n:
+                if calm[s]:
+                    e = s
+                    while e + 1 < n and calm[e + 1]:
+                        e += 1
+                    if e - s + 1 >= 3:
+                        out.append({"t": s, "kind": "nobody running", "change": float(e - s + 1)})
+                    s = e + 1
+                else:
+                    s += 1
+    # one entry per burst: keep the strongest within 10 s
+    out.sort(key=lambda e: -abs(e["change"]))
+    kept = []
+    for e in out:
+        if all(abs(e["t"] - k["t"]) > 10 or e["kind"] != k["kind"] for k in kept):
+            kept.append(e)
+    return sorted(kept, key=lambda e: e["t"])
 
 
 def save(game_id: int, result: dict) -> Path:
@@ -297,13 +482,19 @@ def load(game_id: int) -> Optional[dict]:
     return json.loads(p.read_text()) if p.exists() else None
 
 
-def draw(frame: np.ndarray, sample: dict, team_rgb: dict) -> np.ndarray:
-    """Boxes colored by team (gray: not on the field, white: team unsure)."""
+OFF_LABEL = {"beside the camera": "near", "far edge": "far", "standing still": "still", "over 7": "8+"}
+
+
+def draw(frame: np.ndarray, sample: dict, team_rgb: dict, lines: list = ()) -> np.ndarray:
+    """Field lines in green; boxes colored by team (gray: not on the field, with why;
+    yellow: team unsure)."""
     out = frame.copy()
+    for x1, y1, x2, y2 in lines:
+        cv2.line(out, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 2)
     for p in sample["people"]:
         x1, y1, x2, y2 = [int(v) for v in p["box"]]
         if not p["on_field"]:
-            col, label = (140, 140, 140), "off"
+            col, label = (140, 140, 140), OFF_LABEL.get(p.get("why"), "off")
         elif p["team"] == "A":
             col, label = (255, 200, 0), "A"         # cyan-blue
         elif p["team"] == "B":
