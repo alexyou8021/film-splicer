@@ -241,6 +241,37 @@ def cmd_stats_labels(args):
         print(text, end="")
 
 
+def cmd_players(args):
+    from pathlib import Path
+    import cv2
+    from . import players
+    conn = db.connect()
+    g = db.get_game(conn, args.game)
+    if not g or g["status"] != "ready":
+        sys.exit(f"No ready game {args.game}")
+    keep = tuple(_parse_time(t) for t in args.frames.split(",")) if args.frames else ()
+    r = players.analyze_players(g["path"], sample_fps=args.fps, keep_frames=keep,
+                                progress=lambda f: print(f"\r  finding players... {f * 100:5.1f}%", end="",
+                                                         file=sys.stderr, flush=True))
+    print(file=sys.stderr)
+    players.save(args.game, r)
+    t = r["teams"]
+    print(f"Team colors: A {t['A']}, B {t['B']} (RGB; {t['distinct']:.0f} apart, under ~25 is hard to tell apart)")
+    if keep:
+        out = Path(args.out or db.data_dir() / "players" / f"{args.game}_frames")
+        out.mkdir(parents=True, exist_ok=True)
+        by_t = {s["t"]: s for s in r["samples"]}
+        for ft, frame in r["_frames"].items():
+            f = out / f"{_clock(ft).replace(':', '-')}.jpg"
+            cv2.imwrite(str(f), players.draw(frame, by_t[ft], {k: t[k] for k in "AB"}))
+        print(f"Check images: {out}")
+    c = r["counts"]
+    print("Players on the field in view, per second (A, B, team unsure):")
+    for s in range(0, len(c["A"]), args.every):
+        if c["A"][s] is not None:
+            print(f"  {_clock(s):>7}  A {c['A'][s]:4.1f}  B {c['B'][s]:4.1f}  ? {c['unknown'][s]:4.1f}")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="filmtool", description="Ultimate game film: points, tags, stats, clips")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -284,6 +315,14 @@ def main(argv=None):
     a.add_argument("truth")
     a.add_argument("--tol", type=float, default=10.0)
     a.set_defaults(func=cmd_eval)
+
+    a = sub.add_parser("players", help="(experimental) find players, sort them into teams, count them")
+    a.add_argument("game", type=int)
+    a.add_argument("--fps", type=float, default=2.0, help="samples per second (default 2)")
+    a.add_argument("--frames", help="times to save check images for, e.g. 0:05,1:20")
+    a.add_argument("--out", help="folder for check images")
+    a.add_argument("--every", type=int, default=5, help="print counts every N seconds (default 5)")
+    a.set_defaults(func=cmd_players)
 
     st = sub.add_parser("stats", help="import UltiAnalytics stats and compare them with a game")
     ss = st.add_subparsers(dest="stats_cmd", required=True)

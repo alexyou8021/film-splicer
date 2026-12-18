@@ -120,3 +120,28 @@ def iter_frames(path: str, sample_fps: float = 5.0, width: int = 320) -> Iterato
     finally:
         proc.stdout.close()
         proc.wait()
+
+
+def iter_frames_bgr(path: str, sample_fps: float = 2.0, max_width: int = 1280) -> Iterator[tuple[float, np.ndarray]]:
+    """Yield (time_seconds, color BGR frame) sampled at sample_fps, at most `max_width` wide."""
+    meta = probe(path)
+    width = min(max_width, meta["display_width"]) // 2 * 2
+    height = max(2, int(round(width * meta["display_height"] / meta["display_width"] / 2)) * 2)
+    cmd = [
+        "ffmpeg", "-v", "error", "-i", path,
+        "-vf", f"fps={sample_fps},scale={width}:{height}",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+    ]
+    frame_bytes = width * height * 3
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    try:
+        i = 0
+        while True:
+            buf = proc.stdout.read(frame_bytes)
+            if len(buf) < frame_bytes:
+                break
+            yield i / sample_fps, np.frombuffer(buf, np.uint8).reshape(height, width, 3)
+            i += 1
+    finally:
+        proc.stdout.close()
+        proc.wait()
