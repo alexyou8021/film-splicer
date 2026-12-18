@@ -127,6 +127,16 @@ brisk walk, 0.6 body heights per second), **not moving**, or too far away to tel
 check images, moving players get a thick box and their speed, players not moving get only
 the box's corners, and those too far to tell get a thin box.
 
+**Ratings**, shown by `python -m filmtool activity GAME --at ...` next to the activity
+rating once `players` has run (and at `/api/games/{id}/activity/at` and `/ratings`):
+
+- **team A / team B in motion**: the share of that team's on-field players who are moving,
+  0 to 1, out of those near enough to tell (so mostly the near half of the field).
+- **far players' speed**: the three fastest of the far players (1-8% of the frame height),
+  body heights per second, as a 5 s median. Over 0.7 means play is on. Near the camera stand
+  subs and the sideline; far away is the field. On one test clip this told active from
+  stopped play best of everything tried (86% / 88% of seconds right), better than activity.
+
 It also lists **hints** that a point just ended or is about to start:
 
 - **nobody running**: the three fastest players stay under 0.6 body heights per second for

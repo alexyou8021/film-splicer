@@ -120,3 +120,26 @@ def test_counts_moving_and_not_per_team():
     assert c[f"{red}_still"][mid] == 3 and c[f"{red}_moving"][mid] == 0
     frame = np.zeros((720, 1280, 3), np.uint8)
     assert players.draw(frame, r["samples"][8], r["teams"]).shape == frame.shape
+
+
+def test_ratings_team_motion_and_far_speed():
+    rng = np.random.default_rng(3)
+
+    def at(i):
+        # white: 3 far runners (30 px tall); red: 3 near players (100 px) standing still
+        run = [(100 + 20 * i + 80 * k, 200 + 60 * k, 112 + 20 * i + 80 * k, 230 + 60 * k) for k in range(3)]
+        stand = [(700 + 120 * k + 2 * np.sin(i), 300, 740 + 120 * k + 2 * np.sin(i), 400) for k in range(3)]
+        return run + stand
+    steps = _steps(at, n=16)
+    for st in steps:
+        st["colors"] = [np.array([220, 128, 128] if k < 3 else [120, 170, 150]) + rng.normal(0, 3, 3)
+                        for k in range(6)]
+    r = players.summarize(steps, duration=8.0)
+    c = r["counts"]
+    white = "A" if r["teams"]["A"][1] > 150 else "B"
+    red = "B" if white == "A" else "A"
+    assert c[f"{white}_motion"][4] == 1.0
+    assert c[f"{red}_motion"][4] == 0.0
+    assert c["far_speed_5s"][4] > players.FAR_ACTIVE      # the far runners, not the still near players
+    m = players.ratings_at(r, 2, 6)
+    assert m["far_label"] == "play on" and m[f"{red}_motion"] == 0.0

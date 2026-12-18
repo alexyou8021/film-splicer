@@ -28,6 +28,7 @@ import json
 
 from . import db
 from .analyze import activity_at, analyze_game, load_activity, redetect
+from .players import load as load_players, ratings_at
 from .points import evaluate
 from . import ultianalytics as ua
 from .ingest import DuplicateError, IngestError, ingest
@@ -405,7 +406,17 @@ def create_app() -> FastAPI:
         a = load_activity(game_id)
         if not a or "smoothed" not in a:
             raise HTTPException(409, "This game hasn't been analyzed yet")
-        return activity_at(a, t, to)
+        out = activity_at(a, t, to)
+        pl = load_players(game_id)
+        out["players"] = ratings_at(pl, t, to) if pl else {}
+        return out
+
+    @app.get("/api/games/{game_id}/ratings")
+    def player_ratings(game_id: int):
+        """Per second: share of each team's players moving, and the far players' speed."""
+        game_or_404(game_id)
+        c = (load_players(game_id) or {}).get("counts", {})
+        return {k: c.get(k, []) for k in ("A_motion", "B_motion", "far_speed", "far_speed_5s")}
 
     @app.post("/api/games/{game_id}/detect")
     def detect(game_id: int, body: DetectIn):

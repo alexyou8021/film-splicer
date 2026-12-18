@@ -108,17 +108,42 @@ def cmd_activity(args):
         sys.exit(f"Game {args.game} hasn't been analyzed. Run: python -m filmtool analyze {args.game}")
     t0 = _parse_time(args.at)
     t1 = _parse_time(args.to) if args.to else None
+    from .players import FAR_ACTIVE, load as load_players, ratings_at
+    pl = load_players(args.game)
+    has_pl = bool(pl and ratings_at(pl, 0))
+
+    def num(v, fmt="4.2f"):
+        return format(v, fmt) if v is not None else " " * len(format(0, fmt))
     if args.each and t1 is not None:
+        if has_pl:
+            print("   time  activity            A moving  B moving  far speed")
         for t in range(int(t0), int(t1) + 1):
             r = activity_at(a, t)
-            bar = "#" * int(max(0, min(1.5, r["level"])) * 30)
-            print(f"{_clock(t):>7}  {r['level']:5.2f}  {r['label']:<10} {bar}")
+            bar = "#" * int(max(0, min(1.5, r["level"])) * 20)
+            extra = ""
+            if has_pl:
+                m = ratings_at(pl, t)
+                extra = (f"    {num(m['A_motion'])}      {num(m['B_motion'])}      "
+                         f"{num(m['far_speed_5s'])} {m['far_label']:<8}")
+            print(f"{_clock(t):>7}  {r['level']:5.2f} {r['label']:<10}{extra}  {bar}")
+        if not has_pl:
+            print(f"(For player ratings too, run: python -m filmtool players {args.game})")
         return
     r = activity_at(a, t0, t1)
     when = _clock(t0) + (f" to {_clock(t1)}" if t1 is not None else "")
     print(f"{when}: activity {r['level']:.2f} ({r['label']}), "
           f"{'inside' if r['in_detected_point'] else 'outside'} a detected point")
     print("  0 = this video's typical quiet level, 1 = its typical busy level")
+    if has_pl:
+        m = ratings_at(pl, t0, t1)
+        for k in "AB":
+            print(f"  team {k} in motion: {num(m[k + '_motion'], '.2f').strip() or 'unknown'}"
+                  f"  ({num(m[k + '_moving'], '.1f').strip() or '?'} moving, "
+                  f"{num(m[k + '_still'], '.1f').strip() or '?'} not; share of those near enough to tell)")
+        print(f"  far players' speed: {num(m['far_speed_5s'], '.2f').strip() or 'unknown'} body heights/s"
+              f" ({m['far_label']}; over {FAR_ACTIVE:.1f} means play is on)")
+    else:
+        print(f"  (For player ratings too, run: python -m filmtool players {args.game})")
     for k, v in r["signals"].items():
         if v is not None:
             print(f"  {k:<7} {v:10.4f}   weight {r['weights'].get(k, 0):.2f}")

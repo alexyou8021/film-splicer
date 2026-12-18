@@ -40,8 +40,11 @@ STILL_SHARE = 0.85      # share of that time spent on the spot
 MOVING = 0.6            # body heights per second: faster than this is moving (a brisk walk and up)
 SPEED_MIN_H = 30 / 720  # share of frame height: smaller people's speeds are mostly box jitter
 CALM = 0.6              # the 3 fastest averaging under this (body heights/s) for 5 s: nobody is running
+FAR_H = (8 / 720, 60 / 720)  # far players: this share of the frame height. Near the camera stand
+                             # the sideline and the subs; far away is the field, where the play is
+FAR_ACTIVE = 0.7        # far players' speed (5 s median) above this: play is on
 PER_TEAM = 7
-VERSION = 2
+VERSION = 3
 
 
 # ---------- detector ----------
@@ -387,7 +390,7 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
 
     n_sec = int(np.ceil(duration)) or 1
     keys = ("A", "B", "unknown", "off", "people", "extra", "moving", "speed", "fastest",
-            "A_moving", "A_still", "A_unsure", "B_moving", "B_still", "B_unsure")
+            "A_moving", "A_still", "A_unsure", "B_moving", "B_still", "B_unsure", "far_speed")
     per_sec = {k: [[] for _ in range(n_sec)] for k in keys}
     size_h = steps[0].get("size", (720, 1280))[0] if steps else 720
     for smp, over in zip(samples, extra):
@@ -407,11 +410,19 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
         c["moving"] = sum(1 for x in v if x > MOVING)
         c["speed"] = float(np.median(v)) if v else 0.0
         c["fastest"] = float(np.mean(v[:3])) if v else 0.0
+        # the three fastest of the far players (of any size, however small): on the far side of
+        # the field is where the play is, and nobody there is sitting on the sideline
+        lo, hi = FAR_H[0] * size_h, FAR_H[1] * size_h
+        far = sorted((p["speed"] for p in smp["people"] if p["on_field"] and p["speed"] is not None
+                      and lo <= p["box"][3] - p["box"][1] < hi), reverse=True)
+        c["far_speed"] = float(np.mean(far[:3])) if far else None
         sec = min(int(smp["t"]), n_sec - 1)
         for k in keys:
-            per_sec[k][sec].append(c[k])
-    counts = {k: [round(float(np.mean(v)), 2 if k in ("speed", "fastest") else 1) if v else None for v in vals]
-              for k, vals in per_sec.items()}
+            if c[k] is not None:
+                per_sec[k][sec].append(c[k])
+    counts = {k: [round(float(np.mean(v)), 2 if k in ("speed", "fastest", "far_speed") else 1) if v else None
+                  for v in vals] for k, vals in per_sec.items()}
+    counts.update(ratings(counts))
 
     def lab_to_rgb(lab):
         px = np.uint8([[np.clip(lab, 0, 255)]])
@@ -427,6 +438,47 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
         "lines": lines,
         "samples": samples,
     }
+
+
+def _median_5s(xs: list) -> list:
+    out = []
+    for i in range(len(xs)):
+        w = [x for x in xs[max(0, i - 2):i + 3] if x is not None]
+        out.append(round(float(np.median(w)), 2) if w else None)
+    return out
+
+
+def ratings(counts: dict) -> dict:
+    """Per-second ratings from the counts:
+    A_motion, B_motion: share of the team's players on the field (of those near enough to
+      tell) who are moving, 0 to 1;
+    far_speed_5s: the far players' speed (3 fastest, body heights/s) as a 5 s median, the
+      steadier version of far_speed; above FAR_ACTIVE means play is on."""
+    out = {}
+    for k in "AB":
+        out[f"{k}_motion"] = [None if m is None or (m + s_) == 0 else round(m / (m + s_), 2)
+                              for m, s_ in zip(counts[f"{k}_moving"], counts[f"{k}_still"])]
+    out["far_speed_5s"] = _median_5s(counts["far_speed"])
+    return out
+
+
+def ratings_at(result: dict, t0: float, t1: Optional[float] = None) -> dict:
+    """The motion ratings at second t0, or averaged from t0 to t1."""
+    c = result.get("counts", {})
+    n = len(c.get("A", []))
+    if not n or "far_speed_5s" not in c:
+        return {}
+    a = max(0, min(n - 1, int(t0)))
+    b = a + 1 if t1 is None else max(a + 1, min(n, int(t1) + 1))
+
+    def mean(key):
+        xs = [x for x in c[key][a:b] if x is not None]
+        return round(float(np.mean(xs)), 2) if xs else None
+    out = {k: mean(k) for k in ("A_motion", "B_motion", "A_moving", "A_still", "B_moving", "B_still",
+                                "far_speed", "far_speed_5s")}
+    far = out["far_speed_5s"]
+    out["far_label"] = "unknown" if far is None else ("play on" if far > FAR_ACTIVE else "calm")
+    return out
 
 
 def crowd_changes(counts: dict, window: int = 8) -> list[dict]:
