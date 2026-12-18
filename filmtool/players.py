@@ -38,6 +38,7 @@ STILL_WINDOW = 20.0     # s each side: a stack can hold for 20-30 s; spectators 
 STILL_RADIUS = 0.4      # body heights: "the same spot"
 STILL_SHARE = 0.85      # share of that time spent on the spot
 MOVING = 0.6            # body heights per second: faster than this is moving (a brisk walk and up)
+RECENT = 3.0            # s: a player counts as on the field if they moved within this long
 SPEED_MIN_H = 30 / 720  # share of frame height: smaller people's speeds are mostly box jitter
 CALM = 0.6              # the 3 fastest averaging under this (body heights/s) for 5 s: nobody is running
 FAR_H = (8 / 720, 60 / 720)  # far players: this share of the frame height. Near the camera stand
@@ -338,6 +339,17 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
     still = stillness(steps)
     lines = fieldlines.field_lines(steps)
     speed = speeds(steps, ids)
+    # when each track was moving: a player only counts towards their team's on-field count if
+    # they moved in the last few seconds or the next few (a stack or a mark stands still briefly;
+    # sideline players at the field's edge stand for long)
+    moving_at: dict[int, list] = {}
+    for st, row, sp in zip(steps, ids, speed):
+        for tid, q in zip(row, sp):
+            if not np.isnan(q) and q > MOVING:
+                moving_at.setdefault(tid, []).append(st["t"])
+
+    def in_motion(tid, t):
+        return any(abs(m - t) <= RECENT for m in moving_at.get(tid, ()))
 
     # who is off the field: beside the camera, at the far edge, or standing still for a long time
     why = []
@@ -379,7 +391,8 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
         over, all_ = 0, {}
         for k in "AB":
             mine = [p for p in people if p["on_field"] and p["team"] == k]
-            all_[k] = len(mine)          # before the cap: more than 7 hints at a crowd, not play
+            # before the cap, and only players in motion: more than 7 hints at a crowd, not play
+            all_[k] = sum(1 for p in mine if in_motion(p["track"], st["t"]))
             if len(mine) > PER_TEAM:
                 over += len(mine) - PER_TEAM
                 # the stillest go first, then the smallest (farthest: other fields, the crowd)

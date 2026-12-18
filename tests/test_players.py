@@ -55,9 +55,11 @@ def test_no_more_than_seven_a_side():
     red = [120, 170, 150]
 
     def at(i):
-        # 9 white and 7 red people, each running back and forth in their own lane
-        dx = 30 * np.sin(0.8 * i)
-        return [(40 + 75 * k + dx, 300 + 20 * k % 200, 70 + 75 * k + dx, 360 + 20 * k % 200) for k in range(16)]
+        # 9 white and 7 red people, each running back and forth in their own lane (a brisk walk
+        # to a jog), in two rows so the lanes are far enough apart to follow everyone
+        dx = 45 * np.sin(0.8 * i)
+        return [(40 + 140 * (k % 8) + dx, 250 + 150 * (k // 8), 70 + 140 * (k % 8) + dx, 310 + 150 * (k // 8))
+                for k in range(16)]
     steps = _steps(at, n=40)
     for st in steps:
         st["colors"] = [np.array(white if k < 9 else red) + rng.normal(0, 3, 3) for k in range(16)]
@@ -66,7 +68,7 @@ def test_no_more_than_seven_a_side():
         for team in "AB":
             assert sum(1 for p in s["people"] if p["on_field"] and p["team"] == team) <= 7
     assert max(v for v in r["counts"]["extra"] if v is not None) == 2
-    # the count before the cap goes over 7, and that is flagged as a hint that play might be stopped
+    # the count before the cap (of players in motion) goes over 7: a hint that play might be stopped
     white_team = max("AB", key=lambda k: max(v for v in r["counts"][k + "_all"] if v is not None))
     assert max(v for v in r["counts"][white_team + "_all"] if v is not None) == 9
     assert 1 in r["counts"]["crowd"]
@@ -160,3 +162,20 @@ def test_accuracy_against_points():
     assert a["points"] == 1
     assert a["in_points_seconds"] == 13 and a["in_points_right"] == round(100 * 12 / 13)   # 14..26 (edges left out)
     assert a["outside_right"] == 100 and a["unmeasured"] > 0
+
+
+def test_only_players_in_motion_count_towards_over_seven():
+    rng = np.random.default_rng(4)
+
+    def at(i):
+        # 9 white people standing at the field's edge (a sideline) and 3 red running
+        stand = [(40 + 75 * k + np.sin(i), 300, 70 + 75 * k + np.sin(i), 360) for k in range(9)]
+        run = [(800 + 60 * np.sin(0.8 * i) + 80 * k, 400, 830 + 60 * np.sin(0.8 * i) + 80 * k, 460) for k in range(3)]
+        return stand + run
+    steps = _steps(at, n=40)
+    for st in steps:
+        st["colors"] = [np.array([220, 128, 128] if k < 9 else [120, 170, 150]) + rng.normal(0, 3, 3) for k in range(12)]
+    r = players.summarize(steps, duration=20.0)
+    c = r["counts"]
+    assert max(v for k in ("A_all", "B_all") for v in c[k] if v is not None) <= 3
+    assert 1 not in c["crowd"]
