@@ -39,6 +39,7 @@ STILL_RADIUS = 0.4      # body heights: "the same spot"
 STILL_SHARE = 0.85      # share of that time spent on the spot
 MOVING = 0.6            # body heights per second: faster than this is moving (a brisk walk and up)
 SPEED_MIN_H = 30 / 720  # share of frame height: smaller people's speeds are mostly box jitter
+CALM = 0.6              # the 3 fastest averaging under this (body heights/s) for 5 s: nobody is running
 PER_TEAM = 7
 VERSION = 2
 
@@ -203,17 +204,6 @@ def _match(tracks: list[Track], boxes: np.ndarray, shift: tuple[float, float], s
 
 # ---------- the whole pass ----------
 
-def is_cut(a: np.ndarray, b: np.ndarray) -> bool:
-    """A video edit between two small grayscale frames: the picture changes all at once,
-    which a pan (even a fast one) doesn't do in half a second."""
-    ha = cv2.calcHist([a], [0], None, [32], [0, 256])
-    hb = cv2.calcHist([b], [0], None, [32], [0, 256])
-    same_tones = cv2.compareHist(ha, hb, cv2.HISTCMP_CORREL)
-    pa, pb = cv2.resize(a, (32, 18)).astype(float), cv2.resize(b, (32, 18)).astype(float)
-    layout = np.corrcoef(pa.ravel(), pb.ravel())[0, 1]
-    return bool(same_tones < 0.7 or layout < 0.3)
-
-
 def scan(path: str, sample_fps: float = SAMPLE_FPS, detector: Optional[Detector] = None,
          progress: Optional[Callable[[float], None]] = None, keep_frames: tuple = ()) -> tuple[list[dict], dict]:
     """The slow part: people, jersey colors, field lines and camera position at each sample."""
@@ -224,8 +214,7 @@ def scan(path: str, sample_fps: float = SAMPLE_FPS, detector: Optional[Detector]
     prev_small, cam = None, np.zeros(2)
     for t, frame in iter_frames_bgr(path, sample_fps):
         small = cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2GRAY)
-        cut = prev_small is not None and is_cut(prev_small, small)
-        if prev_small is not None and not cut:
+        if prev_small is not None:
             sx, sy = camera_shift(prev_small, small, np.zeros((180, 320, 2), np.float32))
             cam = cam + (sx * frame.shape[1] / 320, sy * frame.shape[0] / 180)
         prev_small = small
@@ -234,8 +223,7 @@ def scan(path: str, sample_fps: float = SAMPLE_FPS, detector: Optional[Detector]
         why = [on_field(b, frame.shape[0], top)[1] for b in boxes]
         colors = [jersey_color(frame, b) if not w else None for b, w in zip(boxes, why)]
         steps.append({"t": round(t, 2), "cam": cam.copy(), "boxes": boxes, "why": why, "colors": colors,
-                      "lines": fieldlines.paint_segments(frame, boxes, top), "size": frame.shape[:2],
-                      "cut": cut})
+                      "lines": fieldlines.paint_segments(frame, boxes, top), "size": frame.shape[:2]})
         if any(abs(t - k) < 0.5 / sample_fps for k in keep_frames):
             frames[round(t, 2)] = frame.copy()
         if progress and duration:
@@ -303,15 +291,9 @@ def stillness(steps: list[dict], window: float = STILL_WINDOW) -> list[np.ndarra
 
 
 def speeds(steps: list[dict], ids: list[list[int]], span: float = 1.0) -> list[np.ndarray]:
-    """Speed of each detected person; see `motion`."""
-    return [m[:, 0] for m in motion(steps, ids, span)]
-
-
-def motion(steps: list[dict], ids: list[list[int]], span: float = 1.0) -> list[np.ndarray]:
-    """How each detected person moves over the ground, with the camera's movement taken out:
-    rows of (speed, sideways velocity) in body heights per second (1 is about 1.7 m/s: a jog;
-    walking is about 0.8; sideways + is to the right). Measured on their track over about
-    +-span seconds; NaN when the track is too short."""
+    """How fast each detected person moves over the ground, in body heights per second
+    (1 is about 1.7 m/s: a jog; walking is about 0.8), with the camera's movement taken out.
+    Measured on their track over about +-span seconds; NaN when the track is too short."""
     pos: dict[int, list] = {}
     for st, row in zip(steps, ids):
         for tid, b in zip(row, st["boxes"]):
@@ -319,15 +301,14 @@ def motion(steps: list[dict], ids: list[list[int]], span: float = 1.0) -> list[n
                                             b[3] - b[1]))
     out = []
     for st, row in zip(steps, ids):
-        v = np.full((len(row), 2), np.nan)
+        v = np.full(len(row), np.nan)
         for k, tid in enumerate(row):
             tr = np.array(pos[tid])
             near = tr[np.abs(tr[:, 0] - st["t"]) <= span + 1e-6]
             if len(near) < 2 or near[-1, 0] - near[0, 0] < span:
                 continue
-            dt, bh = near[-1, 0] - near[0, 0], np.median(near[:, 3])
-            v[k, 0] = np.hypot(np.diff(near[:, 1]), np.diff(near[:, 2])).sum() / bh / dt
-            v[k, 1] = (near[-1, 1] - near[0, 1]) / bh / dt
+            dist = np.hypot(np.diff(near[:, 1]), np.diff(near[:, 2])).sum()
+            v[k] = dist / np.median(near[:, 3]) / (near[-1, 0] - near[0, 0])
         out.append(v)
     return out
 
@@ -342,11 +323,10 @@ def analyze_players(path: str, sample_fps: float = SAMPLE_FPS, detector: Optiona
 
 def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS) -> dict:
     from . import field as fieldlines
-    from . import flow as flowmod
     ids = _track(steps)
     still = stillness(steps)
     lines = fieldlines.field_lines(steps)
-    moves = motion(steps, ids)
+    speed = speeds(steps, ids)
 
     # who is off the field: beside the camera, at the far edge, or standing still for a long time
     why = []
@@ -379,13 +359,12 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
     # movement are bystanders. How many extras there were is kept: a crowd walking on or
     # off is a sign that a point just ended or is about to start.
     samples, extra = [], []
-    for st, row, ws, s, mv in zip(steps, ids, why, still, moves):
+    for st, row, ws, s, sp in zip(steps, ids, why, still, speed):
         people = [{"track": tid, "box": b.round(1).tolist(), "on_field": not w, "why": w,
                    "team": teams.get(tid) if not w else None,
                    "still": None if np.isnan(v) else round(float(v), 2),
-                   "speed": None if np.isnan(q[0]) else round(float(q[0]), 2),
-                   "vx": None if np.isnan(q[1]) else round(float(q[1]), 2)}
-                  for tid, b, w, v, q in zip(row, st["boxes"], ws, s, mv)]
+                   "speed": None if np.isnan(q) else round(float(q), 2)}
+                  for tid, b, w, v, q in zip(row, st["boxes"], ws, s, sp)]
         over = 0
         for k in "AB":
             mine = [p for p in people if p["on_field"] and p["team"] == k]
@@ -421,11 +400,6 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
     counts = {k: [round(float(np.mean(v)), 2 if k in ("speed", "fastest") else 1) if v else None for v in vals]
               for k, vals in per_sec.items()}
 
-    cuts = [st["t"] for st in steps if st.get("cut")]
-    sig = flowmod.signals(samples, [st["cam"] for st in steps], [st["t"] for st in steps], cuts,
-                          steps[0]["size"][1] if steps and "size" in steps[0] else 1280, duration,
-                          SPEED_MIN_H * size_h)
-
     def lab_to_rgb(lab):
         px = np.uint8([[np.clip(lab, 0, 255)]])
         return cv2.cvtColor(px, cv2.COLOR_LAB2RGB)[0, 0].tolist()
@@ -436,11 +410,63 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
                   "B": lab_to_rgb(centers[1]) if centers is not None else None,
                   "distinct": round(distinct, 1)},
         "counts": counts,
-        "cuts": cuts,
-        "flow": {"signals": sig, **flowmod.shifts(sig, cuts)},
+        "changes": crowd_changes(counts),
         "lines": lines,
         "samples": samples,
     }
+
+
+def crowd_changes(counts: dict, window: int = 8) -> list[dict]:
+    """Moments where the number of people in view jumps or drops a lot within a few seconds,
+    more than 7 a side seem to be on the field (crowds walking on or off), or nobody on the
+    field is running: a point probably just ended or is about to start. Hints, not answers.
+    For "nobody running", `change` is how many seconds it lasted."""
+    people = np.array([np.nan if v is None else v for v in counts["people"]], float)
+    extra = np.array([np.nan if v is None else v for v in counts["extra"]], float)
+    out = []
+    n = len(people)
+    for s in range(window, n - window):
+        before, after = np.nanmean(people[s - window:s]), np.nanmean(people[s:s + window])
+        if np.isnan(before) or np.isnan(after):
+            continue
+        jump = after - before
+        if abs(jump) >= max(4, 0.35 * max(before, after)):
+            out.append({"t": s, "kind": "influx" if jump > 0 else "exodus", "change": round(float(jump), 1)})
+    # the crowd at the far edge and neighbouring fields always add a few "extras"; what counts
+    # is clearly more than usual for this video, for a few seconds
+    if np.isfinite(extra).any():
+        usual = np.nanmedian(extra)
+        ok = np.where(np.isnan(extra), usual, extra)
+        smooth = np.convolve(ok, np.ones(3) / 3, mode="same")
+        for s in range(n):
+            if smooth[s] - usual >= 4:
+                out.append({"t": s, "kind": "more than 7 a side", "change": round(float(smooth[s] - usual), 1)})
+    # nobody running: in a point someone nearly always is (a cutter, the mark, a chase);
+    # lineups, walking back after a score and timeouts are calm
+    if "fastest" in counts:
+        fast = np.array([np.nan if v is None else v for v in counts["fastest"]], float)
+        if np.isfinite(fast).any():
+            ok = np.where(np.isnan(fast), np.nanmedian(fast), fast)
+            smooth = np.convolve(ok, np.ones(5) / 5, mode="same")
+            calm = smooth < CALM
+            s = 0
+            while s < n:
+                if calm[s]:
+                    e = s
+                    while e + 1 < n and calm[e + 1]:
+                        e += 1
+                    if e - s + 1 >= 3:
+                        out.append({"t": s, "kind": "nobody running", "change": float(e - s + 1)})
+                    s = e + 1
+                else:
+                    s += 1
+    # one entry per burst: keep the strongest within 10 s
+    out.sort(key=lambda e: -abs(e["change"]))
+    kept = []
+    for e in out:
+        if all(abs(e["t"] - k["t"]) > 10 or e["kind"] != k["kind"] for k in kept):
+            kept.append(e)
+    return sorted(kept, key=lambda e: e["t"])
 
 
 def save(game_id: int, result: dict) -> Path:

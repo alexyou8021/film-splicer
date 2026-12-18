@@ -272,15 +272,13 @@ def cmd_players(args):
         if c["A"][s] is not None:
             print(f"  {_clock(s):>7}  A {c['A'][s]:4.1f}  B {c['B'][s]:4.1f}  ? {c['unknown'][s]:4.1f}"
                   f"   in view {c['people'][s]:4.1f}  extras {c['extra'][s]:4.1f}"
-                  f"   moving {c['moving'][s]:4.1f}  3 fastest {c['fastest'][s]:4.2f}")
+                  f"   moving {c['moving'][s]:4.1f}  3 fastest {c['fastest'][s]:4.2f} body heights/s")
     print(f"Field lines found in {len(r['lines'])} of {len(r['samples'])} samples.")
-    from . import flow
-    sh = r["flow"]["shifts"]
-    print(f"Game flow shifts ({sum(1 for x in sh if x['kind'] == 'flow')}; where the state of play changes, "
-          f"not yet named):")
-    for x in sh:
-        strength = f"strength {x['strength']:.1f}  " if x["strength"] is not None else ""
-        print(f"  {_clock(x['t']):>7}  {strength}{flow.describe(x)}")
+    if r["changes"]:
+        print("Crowd changes (a point may have ended or be about to start; hints, not answers):")
+        for ch in r["changes"]:
+            what = f"for {ch['change']:.0f} s" if ch["kind"] == "nobody running" else f"{ch['change']:+.1f} people"
+            print(f"  {_clock(ch['t']):>7}  {ch['kind']} ({what})")
 
 
 def main(argv=None):
