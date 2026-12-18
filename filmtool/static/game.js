@@ -7,6 +7,8 @@ const video = $("video");
 const canvas = $("timeline");
 let data = null;
 let activity = [];
+let ratings = null;     // per second: A_motion, B_motion, far_speed_5s (and team colors)
+const ratingsCanvas = $("ratings");
 let pollTimer = null;
 
 const TYPE = { goal: "Goal", turnover: "Turnover", pull: "Pull" };
@@ -38,6 +40,15 @@ async function load() {
 }
 async function loadActivity() {
   activity = (await api("GET", `/api/games/${gameId}/activity`)).motion || [];
+  try {
+    const r = await api("GET", `/api/games/${gameId}/ratings`);
+    ratings = r.far_speed_5s && r.far_speed_5s.length ? r : null;
+    if (r.far_active) FAR_ON = r.far_active;
+  } catch (e) { ratings = null; }
+  $("ratingsBox").hidden = !ratings;
+  $("ratingsHint").hidden = !!ratings;
+  $("ratingsHint").textContent = ratings ? "" :
+    `Player ratings (each team moving, far players' speed) appear here after: python -m filmtool players ${gameId}`;
   draw();
 }
 
@@ -150,31 +161,89 @@ function drawNow() {
   if (activity.length) {
     const max = [...activity].sort((a, b) => a - b)[Math.floor(activity.length * 0.98)] || 1;
     ctx.fillStyle = "#d5dbd7";
-    ctx.beginPath(); ctx.moveTo(0, 30);
-    activity.forEach((v, i) => ctx.lineTo(x(i), 30 - Math.min(1, v / max) * 26));
-    ctx.lineTo(x(activity.length), 30); ctx.closePath(); ctx.fill();
-  }
-  if (data) {
-    ctx.fillStyle = "#8fd1a8";
-    for (const p of data.points) ctx.fillRect(x(p.start), 34, Math.max(2, x(p.end) - x(p.start)), 10);
-    for (const s of data.suggestions) {
-      if (s.status === "dismissed") continue;
-      const cx = x(s.t), cy = s.type === "goal" ? 56 : s.type === "turnover" ? 56 : 39;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
-      ctx.strokeStyle = ctx.fillStyle = COLOR[s.type];
-      ctx.lineWidth = 2;
-      s.status === "accepted" ? ctx.fill() : ctx.stroke();
-      ctx.fillStyle = "#8fd1a8";
-    }
+    ctx.beginPath(); ctx.moveTo(0, h);
+    activity.forEach((v, i) => ctx.lineTo(x(i), h - Math.min(1, v / max) * (h - 4)));
+    ctx.lineTo(x(activity.length), h); ctx.closePath(); ctx.fill();
   }
   ctx.fillStyle = "#111";
   ctx.fillRect(x(video.currentTime || 0) - 1, 0, 2, h);
+  if (ratings) drawRatings(dur);
 }
-canvas.addEventListener("click", (e) => {
-  const r = canvas.getBoundingClientRect();
-  seek(((e.clientX - r.left) / r.width) * (video.duration || data.game.duration));
-});
+
+// Three lanes, one per rating. Gaps where nothing could be measured.
+const FAR_MAX = 2;
+let FAR_ON = 0.7;       // replaced by the server's threshold
+function rgb(c, fallback) { return c ? `rgb(${c[0]},${c[1]},${c[2]})` : fallback; }
+function lanes() {
+  const t = ratings.teams || {};
+  return [
+    { key: "A_motion", label: "Team A moving", max: 1, fill: rgb(t.A, "#4a7bd0") },
+    { key: "B_motion", label: "Team B moving", max: 1, fill: rgb(t.B, "#d07a4a") },
+    { key: "far_speed_5s", label: "Far players' speed", max: FAR_MAX, fill: "#8fd1a8", on: FAR_ON },
+  ];
+}
+function drawRatings(dur) {
+  const c = ratingsCanvas, dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  c.width = w * dpr; c.height = h * dpr;
+  const ctx = c.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const x = (t) => (t / dur) * w, lh = h / 3;
+  lanes().forEach((lane, k) => {
+    const top = k * lh + 3, base = (k + 1) * lh - 2, span = base - top;
+    const ys = ratings[lane.key] || [];
+    const y = (v) => base - Math.min(1, v / lane.max) * span;
+    // where play is on by far speed: a light band behind the lane
+    if (lane.on !== undefined) {
+      ctx.fillStyle = "#eef8f1";
+      ys.forEach((v, i) => { if (v !== null && v > lane.on) ctx.fillRect(x(i), top, x(i + 1) - x(i) + 0.5, span); });
+    }
+    // filled area, broken at gaps
+    ctx.fillStyle = lane.fill; ctx.strokeStyle = "rgba(0,0,0,.45)"; ctx.lineWidth = 1;
+    let run = [];
+    const flush = () => {
+      if (!run.length) return;
+      ctx.beginPath(); ctx.moveTo(x(run[0][0]), base);
+      for (const [i, v] of run) { ctx.lineTo(x(i), y(v)); ctx.lineTo(x(i + 1), y(v)); }
+      ctx.lineTo(x(run[run.length - 1][0] + 1), base); ctx.closePath(); ctx.fill(); ctx.stroke();
+      run = [];
+    };
+    ys.forEach((v, i) => (v === null ? flush() : run.push([i, v])));
+    flush();
+    if (lane.on !== undefined) {
+      ctx.setLineDash([4, 3]); ctx.strokeStyle = "#555";
+      ctx.beginPath(); ctx.moveTo(0, y(lane.on)); ctx.lineTo(w, y(lane.on)); ctx.stroke(); ctx.setLineDash([]);
+    }
+    ctx.strokeStyle = "#e3e6e4";
+    ctx.beginPath(); ctx.moveTo(0, base + 1); ctx.lineTo(w, base + 1); ctx.stroke();
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(255,255,255,.85)";
+    ctx.fillRect(2, top, ctx.measureText(lane.label).width + 6, 13);
+    ctx.fillStyle = "#333";
+    ctx.fillText(lane.label, 5, top + 10);
+  });
+  ctx.fillStyle = "#111";
+  ctx.fillRect(x(video.currentTime || 0) - 1, 0, 2, h);
+  showRatingsNow();
+}
+function showRatingsNow() {
+  const i = Math.floor(video.currentTime || 0);
+  const fmt = (v) => (v === null || v === undefined ? "–" : v.toFixed(2));
+  const far = ratings.far_speed_5s[i];
+  const state = far === null || far === undefined ? "can't tell" : far > FAR_ON ? "play on" : "calm";
+  const part = (label, v, note) => el("span", { class: "rating" }, el("strong", {}, label + " "), fmt(v), note ? ` (${note})` : "");
+  $("ratingsNow").replaceChildren(
+    `At ${mins(i)}: `,
+    part("Team A moving", ratings.A_motion[i]), " · ",
+    part("Team B moving", ratings.B_motion[i]), " · ",
+    part("Far players' speed", far, state),
+    el("span", { class: "muted" }, ` — share 0–1 of players near enough to tell; speed in body heights/s, over ${FAR_ON} = play on`));
+}
+for (const cv of [canvas, ratingsCanvas]) {
+  cv.addEventListener("click", (e) => {
+    const r = cv.getBoundingClientRect();
+    seek(((e.clientX - r.left) / r.width) * (video.duration || data.game.duration));
+  });
+}
 video.addEventListener("timeupdate", draw);
 video.addEventListener("loadedmetadata", draw);
 window.addEventListener("resize", draw);

@@ -114,3 +114,18 @@ def test_reanalyze_and_errors(game):
     assert c.get("/api/games/999").status_code == 404
     assert c.post("/api/suggestions/999/accept", json={}).status_code == 404
     assert c.patch("/api/points/999", json={"line": "O"}).status_code == 404
+
+
+def test_player_ratings(game):
+    c, j, _ = game
+    gid = j["result"]["game_id"]
+    assert c.get(f"/api/games/{gid}/ratings").json()["far_speed_5s"] == []   # players not run yet
+    from filmtool import players
+    counts = {"A_motion": [0.5, None], "B_motion": [0.0, 1.0], "far_speed": [1.2, 0.1],
+              "far_speed_5s": [1.2, 0.65], "A": [3, 3], "A_moving": [1, 0], "A_still": [1, 0],
+              "B_moving": [0, 1], "B_still": [2, 0]}
+    players.save(gid, {"teams": {"A": [250, 250, 250], "B": [200, 30, 30]}, "counts": counts})
+    r = c.get(f"/api/games/{gid}/ratings").json()
+    assert r["A_motion"] == [0.5, None] and r["teams"]["B"] == [200, 30, 30] and r["far_active"] == 0.7
+    at = c.get(f"/api/games/{gid}/activity/at", params={"t": 1}).json()["players"]
+    assert at["far_label"] == "calm" and at["B_motion"] == 1.0 and at["A_motion"] is None

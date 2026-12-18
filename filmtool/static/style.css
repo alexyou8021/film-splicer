@@ -47,7 +47,9 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 main.wide { max-width: 1000px; }
 header .back { color: var(--muted); text-decoration: none; }
 .score { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
-#timeline { width: 100%; height: 70px; margin-top: 8px; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; }
+#timeline { width: 100%; height: 40px; margin-top: 8px; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; }
+#ratings { width: 100%; height: 96px; margin-top: 8px; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; }
+#ratingsNow { margin-top: 4px; font-variant-numeric: tabular-nums; min-height: 1.4em; }
 .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 6px; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
 .sw.act { background: #d5dbd7; border-radius: 2px; } .sw.pt { background: #8fd1a8; border-radius: 2px; }

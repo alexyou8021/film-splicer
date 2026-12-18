@@ -16,15 +16,15 @@
   <div id="message" aria-live="polite"></div>
   <section class="card">
     <video id="video" controls preload="metadata"></video>
-    <canvas id="timeline" height="70" role="img" aria-label="Timeline of activity, points and suggestions. Click to jump."></canvas>
+    <canvas id="timeline" height="40" role="img" aria-label="Timeline of activity. Click to jump."></canvas>
     <div class="legend small muted">
       <span><i class="sw act"></i>activity</span>
-      <span><i class="sw pt"></i>point</span>
-      <span><i class="sw goal"></i>goal</span>
-      <span><i class="sw to"></i>turnover</span>
-      <span><i class="sw pull"></i>pull</span>
-      <span>outlined = suggestion, filled = accepted</span>
     </div>
+    <div id="ratingsBox" hidden>
+      <canvas id="ratings" role="img" aria-label="Per second: share of each team's players moving, and the far players' speed. Click to jump."></canvas>
+      <div id="ratingsNow" class="small" aria-live="off"></div>
+    </div>
+    <p id="ratingsHint" class="small muted" hidden></p>
   </section>
 
   <section class="card">
