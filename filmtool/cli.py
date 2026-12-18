@@ -91,6 +91,15 @@ def cmd_analyze(args):
         print(f"  Note: {n}")
     for i, p in enumerate(db.get_points(conn, args.game), 1):
         print(f"  {i:>2}. {_clock(p['start'])} - {_clock(p['end'])}")
+    if args.players:
+        from .analyze import find_players
+        pr = find_players(conn, args.game, recompute=args.recompute,
+                          progress=lambda f: print(f"\r  finding players... {f * 100:5.1f}%", end="",
+                                                   file=sys.stderr, flush=True))
+        print(file=sys.stderr)
+        print("Players: kept the earlier result (same version)." if pr["reused"]
+              else f"Players found in {pr['samples']} samples. See them with: python -m filmtool activity "
+                   f"{args.game} --at 0:30")
 
 
 def _parse_time(s: str) -> float:
@@ -396,6 +405,8 @@ def main(argv=None):
     a.add_argument("--sensitivity", type=float, help="0 to 1, higher finds quieter play (default 0.5)")
     a.add_argument("--min-gap", type=int, help="lulls this long or shorter (s) stay inside a point (default 25)")
     a.add_argument("--min-point", type=int, help="shortest point (s) to keep (default 15)")
+    a.add_argument("--players", action="store_true",
+                   help="also find and count players, as the Analyze button does (slow: ~2 CPU-s per video second)")
     a.set_defaults(func=cmd_analyze)
 
     a = sub.add_parser("activity", help="how much activity there was at a time, or over a range")

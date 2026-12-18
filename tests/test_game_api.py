@@ -14,6 +14,7 @@ def game(tmp_path_factory):
     mp = pytest.MonkeyPatch()
     mp.setenv("FILMTOOL_DATA", str(tmp / "data"))
     mp.delenv("FILMTOOL_TOKEN", raising=False)
+    mp.setenv("FILMTOOL_PLAYERS", "0")   # people detection has its own test below
     video = tmp / "game.mp4"
     synth.render(synth.SCRIPT, video)
     with TestClient(create_app()) as c:
@@ -129,3 +130,57 @@ def test_player_ratings(game):
     assert r["A_motion"] == [0.5, None] and r["teams"]["B"] == [200, 30, 30] and r["far_active"] == 0.7
     at = c.get(f"/api/games/{gid}/activity/at", params={"t": 1}).json()["players"]
     assert at["far_label"] == "calm" and at["B_motion"] == 1.0 and at["A_motion"] is None
+
+
+def _analyze(c, gid):
+    a = c.post(f"/api/games/{gid}/analyze").json()
+    stages = set()
+    for _ in range(600):
+        a = c.get(f"/api/jobs/{a['id']}").json()
+        stages.add(a["stage"])
+        if a["status"] in ("done", "failed"):
+            return a, stages
+        time.sleep(0.05)
+    raise AssertionError("analysis didn't finish")
+
+
+def test_analyze_also_finds_players(tmp_path, monkeypatch):
+    from filmtool import players
+    monkeypatch.setenv("FILMTOOL_DATA", str(tmp_path / "data"))
+    monkeypatch.delenv("FILMTOOL_TOKEN", raising=False)
+    monkeypatch.delenv("FILMTOOL_PLAYERS", raising=False)
+    calls = []
+
+    def fake(path, progress=None, **kw):     # stands in for the detector (slow, downloads a model)
+        calls.append(path)
+        progress(0.5)
+        time.sleep(0.3)
+        return {"version": players.VERSION, "samples": [{"t": 0.0, "people": []}],
+                "counts": {"far_speed_5s": [1.0, 0.2]}, "teams": {}, "_frames": {}}
+    monkeypatch.setattr(players, "analyze_players", fake)
+    video = tmp_path / "game.mp4"
+    synth.render(synth.SCRIPT, video)
+    with TestClient(create_app()) as c:
+        uid = c.post("/api/uploads").json()["upload_id"]
+        c.put(f"/api/uploads/{uid}/files/0", params={"name": "game.mp4"}, content=video.read_bytes())
+        job = c.post(f"/api/uploads/{uid}/ingest", json={"name": "Synth"}).json()
+        for _ in range(600):
+            j = c.get(f"/api/jobs/{job['id']}").json()
+            if j["status"] in ("done", "failed"):
+                break
+            time.sleep(0.1)
+        gid = j["result"]["game_id"]
+        a, stages = _analyze(c, gid)
+        assert a["status"] == "done" and {"analyzing", "finding players"} <= stages
+        assert a["result"]["analysis"]["points"] == 3 and a["result"]["analysis"]["players"]["reused"] is False
+        assert players.load(gid)["counts"]["far_speed_5s"] == [1.0, 0.2] and len(calls) == 1
+        a, _ = _analyze(c, gid)                              # same version: not run again
+        assert a["result"]["analysis"]["players"]["reused"] is True and len(calls) == 1
+
+        def broken(*a, **kw):
+            raise RuntimeError("out of memory")
+        monkeypatch.setattr(players, "analyze_players", broken)
+        (tmp_path / "data" / "players" / f"{gid}.json").unlink()
+        a, _ = _analyze(c, gid)
+        assert a["status"] == "done"                          # points are still good
+        assert "out of memory" in detail(c, gid)["players_error"]

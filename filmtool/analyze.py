@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Callable, Optional
 
 from . import db
@@ -61,6 +62,25 @@ def detect_and_save(conn, game_id: int, activity: dict, **settings) -> dict:
     _cache(game_id).write_text(json.dumps(activity))
     counts = {t: sum(1 for s in suggestions if s.type == t) for t in ("pull", "turnover", "goal")}
     return {"points": len(det.points), "suggestions": counts, "notes": notes, "settings": used}
+
+
+def players_enabled() -> bool:
+    """People detection runs as part of Analyze unless FILMTOOL_PLAYERS=0."""
+    return os.environ.get("FILMTOOL_PLAYERS", "1") not in ("0", "false", "no", "off")
+
+
+def find_players(conn, game_id: int, recompute: bool = False,
+                 progress: Optional[Callable[[float], None]] = None) -> dict:
+    """Detect and count players (the slow part of Analyze: about 2 CPU-seconds per second of
+    video). A result from the current version is kept unless recompute."""
+    from . import players
+    old = None if recompute else players.load(game_id)
+    if old is not None and old.get("version") == players.VERSION:
+        return {"reused": True}
+    g = db.get_game(conn, game_id)
+    r = players.analyze_players(g["path"], progress=progress)
+    players.save(game_id, r)
+    return {"reused": False, "samples": len(r["samples"])}
 
 
 def redetect(conn, game_id: int, **settings) -> dict:

@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 import json
 
 from . import db
-from .analyze import activity_at, analyze_game, load_activity, redetect
+from .analyze import activity_at, analyze_game, find_players, load_activity, players_enabled, redetect
 from .players import FAR_ACTIVE, accuracy as players_accuracy, load as load_players, ratings_at
 from .points import evaluate
 from . import ultianalytics as ua
@@ -180,6 +180,13 @@ class Jobs:
                     return dict(j)
         return None
 
+    def last_analysis(self, game_id: int) -> Optional[dict]:
+        """The latest finished analysis job for a game (kept in memory until a restart)."""
+        with self.lock:
+            done = [j for j in self.jobs.values() if j["upload_id"] is None and j["game_id"] == game_id
+                    and j["status"] in ("done", "failed")]
+            return dict(done[-1]) if done else None
+
     def _set(self, job: dict, **kw) -> None:
         with self.lock:
             job.update(kw)
@@ -187,9 +194,18 @@ class Jobs:
     def _analyze(self, conn, job: dict, game_id: int) -> dict:
         self._set(job, stage="analyzing", progress=0.0)
         try:
-            return analyze_game(conn, game_id, progress=lambda f: self._set(job, progress=round(f, 3)))
+            analysis = analyze_game(conn, game_id, progress=lambda f: self._set(job, progress=round(f, 3)))
         except Exception as e:  # the game is still usable without analysis
             return {"error": f"Finding points failed: {e}"}
+        if players_enabled():
+            # the points are saved already, so the page can show them while this runs
+            self._set(job, stage="finding players", progress=0.0)
+            try:
+                analysis["players"] = find_players(conn, game_id,
+                                                   progress=lambda f: self._set(job, progress=round(f, 3)))
+            except Exception as e:  # points and activity are still good
+                analysis["players_error"] = f"Finding players failed: {e}"
+        return analysis
 
     def _work(self) -> None:
         while True:
@@ -350,7 +366,8 @@ def create_app() -> FastAPI:
         g["analyzed"] = (db.analysis_dir() / f"{g['id']}.json").exists()
         g["point_count"] = conn.execute("SELECT COUNT(*) FROM points WHERE game_id=?", (g["id"],)).fetchone()[0]
         job = jobs.analysis_for(g["id"])
-        g["analysis"] = ({"status": job["status"], "progress": job["progress"]} if job else None)
+        g["analysis"] = ({"status": job["status"], "stage": job["stage"], "progress": job["progress"]}
+                         if job else None)
         return g
 
     def game_or_404(game_id: int) -> dict:
@@ -387,8 +404,11 @@ def create_app() -> FastAPI:
         for sg in sugs:
             sg["team"] = teams["suggestions"].get(sg["id"])
         pub = public_game(g)
+        last = jobs.last_analysis(game_id)
+        players_error = ((last.get("result") or {}).get("analysis") or {}).get("players_error") if last else None
         return {"game": pub, "points": points, "suggestions": sugs, "events": events,
-                "analyzing": pub["analysis"] is not None, "analyzed": pub["analyzed"]}
+                "analyzing": pub["analysis"] is not None, "analyzed": pub["analyzed"],
+                "players_error": players_error}
 
     @app.get("/api/games/{game_id}/activity")
     def activity(game_id: int):

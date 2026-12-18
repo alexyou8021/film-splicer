@@ -19,6 +19,7 @@ function message(kind, text, ...extra) {
 window.addEventListener("filmtool:unauthorized", () =>
   message("err", "This server needs an access token. ", el("a", { href: "index.html" }, "Enter it on the main page.")));
 
+let wasAnalyzing = false;
 async function load() {
   if (!gameId) return message("err", "No game chosen. ", el("a", { href: "index.html" }, "Back to all games."));
   data = await api("GET", `/api/games/${gameId}`);
@@ -28,11 +29,19 @@ async function load() {
   render();
   $("reanalyze").textContent = data.analyzed ? "Analyze again" : "Analyze";
   $("reanalyze").disabled = data.analyzing;
+  if (wasAnalyzing && !data.analyzing) loadActivity();   // just finished: fetch the final results
+  wasAnalyzing = data.analyzing;
   if (data.analyzing) {
-    message("warn", "Finding points… this page updates when it's done.");
+    const a = data.game.analysis || {};
+    const pct = a.progress ? ` ${Math.round(a.progress * 100)}%` : "";
+    message("warn", a.stage === "finding players"
+      ? `Points found. Finding players…${pct} (the slow part: on a small server, a long game takes hours). This page updates as it goes.`
+      : `Finding points…${pct} this page updates when it's done.`);
     clearTimeout(pollTimer);
     pollTimer = setTimeout(async () => { await loadActivity(); load(); }, 2000);
-  } else if ($("message").textContent.startsWith("Finding")) {
+  } else if (data.players_error) {
+    message("err", data.players_error + " The points and activity are still fine.");
+  } else if (/^(Finding|Points found)/.test($("message").textContent)) {
     message("", "");
   }
 }
@@ -157,8 +166,14 @@ function jersey(k) {
 const fmt2 = (v) => (v === null || v === undefined ? "–" : v.toFixed(2));
 const fmt0 = (v) => (v === null || v === undefined ? "–" : String(Math.round(v)));
 const swatch = (c) => el("i", { class: "sw", style: `background:${c}` });
-const playersMissing = () =>
-  `Not measured yet. It needs the players step: python -m filmtool players ${gameId}`;
+const playersMissing = () => {
+  const a = (data && data.game.analysis) || null;
+  if (a && a.stage === "finding players")
+    return `Finding players… ${Math.round((a.progress || 0) * 100)}%. Shown here when it's done.`;
+  if (a) return "Measured after the points are found.";
+  return data && data.analyzed ? "Not measured yet. Press “Analyze again”: it finds the players too."
+    : "Not measured yet. Press Analyze.";
+};
 
 function activityLevels() {
   const xs = (activity && activity.smoothed) || [];
@@ -226,8 +241,8 @@ function countSeries(k) { return ratings[k + "_all"] && ratings[k + "_all"].leng
 function crowdText() {
   const what = "Players of each team on the field in view; the camera rarely sees everyone. "
     + "More than 7 of a team (dashed line) for a few seconds is shaded red: a crowd walking on after a score, "
-    + "a huddle or a timeout, so play might be stopped. A hint, not an answer: sideline players at the field's edge "
-    + "can count too. ";
+    + "a huddle or a timeout, so play might be stopped. A hint, not an answer: people standing loosely at the field's edge "
+    + "can count too (rows of them along a sideline don't). ";
   if (!ratings.crowd || !ratings.crowd.length)
     return what + `This game was measured before counts could go over 7: run the players step again to see it.`;
   const a = ratings.accuracy;

@@ -101,6 +101,13 @@ public API and could change. Server endpoints: `POST /api/stats/games`,
 filmtool players GAME --frames 0:05,1:20      # also writes check images for those moments
 ```
 
+The **Analyze** button runs this too, after finding the points (the points show up first);
+`python -m filmtool analyze GAME --players` does the same from the command line. It's the
+slow part: about 2 CPU-seconds per second of video, so roughly 15 minutes for a 25-minute
+game on a 4-core machine, about 40 s for a 1-minute clip, and hours for a full game on
+Render's free plan. Set `FILMTOOL_PLAYERS=0` on a server to leave it out of Analyze. A
+result from the current version is reused on "Analyze again".
+
 About twice a second it finds people (YOLOX, an off-the-shelf detector; the model is
 downloaded on first use), follows them, sorts them into two teams by jersey color, and
 counts how many of each team are on the field in view. Someone counts as off the field if:
