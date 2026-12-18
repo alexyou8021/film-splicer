@@ -92,3 +92,26 @@ def test_server_imports_a_test_game(remote, tmp_path, monkeypatch):
         assert again["status"] == "failed" and again["duplicate_of"] == j["result"]["game_id"]
         anyway, _ = run(allow_duplicate=True)
         assert anyway["status"] == "done"
+
+
+def test_server_imports_listed_test_videos_on_start(remote, monkeypatch):
+    import time
+    from fastapi.testclient import TestClient
+    from filmtool.server import create_app
+    monkeypatch.delenv("FILMTOOL_TOKEN", raising=False)
+    monkeypatch.setenv("FILMTOOL_TESTDATA_AUTO", "g-part1, g")
+
+    def wait(c, n):
+        for _ in range(300):
+            games = c.get("/api/games").json()
+            if len([g for g in games if g["status"] == "ready"]) >= n:
+                return games
+            time.sleep(0.05)
+        return c.get("/api/games").json()
+    with TestClient(create_app()) as c:
+        games = wait(c, 2)
+        assert sorted(g["name"] for g in games) == ["Test game", "g-part1"]
+    time.sleep(0.3)
+    with TestClient(create_app()) as c:          # a restart with them already there adds nothing
+        time.sleep(0.5)
+        assert len(c.get("/api/games").json()) == 2

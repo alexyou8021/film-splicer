@@ -15,3 +15,6 @@ services:
         generateValue: true
       - key: FILMTOOL_CORS_ORIGINS
         value: https://alexyou8021.github.io
+      # imported on every start (the disk starts empty); the full game is on the Test videos list
+      - key: FILMTOOL_TESTDATA_AUTO
+        value: testclip1,testclip2

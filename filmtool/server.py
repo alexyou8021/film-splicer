@@ -47,6 +47,8 @@ def settings() -> dict:
     """Read configuration from the environment.
 
     FILMTOOL_TOKEN         access token; when set, every API call needs it
+    FILMTOOL_TESTDATA_AUTO comma-separated test videos or games (from splicertestdata) to
+                           import when the server starts, unless a game of that name exists
     FILMTOOL_CORS_ORIGINS  comma-separated sites allowed to call the API from a
                            browser, e.g. https://alexyou8021.github.io
     """
@@ -154,11 +156,11 @@ class Jobs:
         threading.Thread(target=self._work, daemon=True).start()
 
     def submit(self, upload_id: Optional[str], req: Optional[IngestRequest], game_id: Optional[int] = None,
-               test_video: Optional[str] = None) -> dict:
+               test_video: Optional[str] = None, only_if_missing: bool = False) -> dict:
         """Queue an upload to merge into a game, or with game_id, analyze a game, or with
         test_video, download a test video (or game) from splicertestdata and add it."""
         job = {"id": uuid.uuid4().hex, "upload_id": upload_id, "game_id": game_id, "test_video": test_video,
-               "status": "queued",
+               "only_if_missing": only_if_missing, "status": "queued",
                "stage": None, "progress": 0.0, "result": None, "error": None, "duplicate_of": None}
         with self.lock:
             self.jobs[job["id"]] = job
@@ -268,6 +270,12 @@ class Jobs:
                 done += v["size"]
             self._set(job, stage="merging", progress=0.0)
             name = testdata.game_name(m, job["test_video"])
+            if job["only_if_missing"]:
+                have = conn.execute("SELECT id FROM games WHERE name=? AND status='ready'", (name,)).fetchone()
+                if have:
+                    self._set(job, game_id=have[0], status="done", progress=1.0,
+                              result={"skipped": True, "game_id": have[0], "name": name})
+                    return
             r = ingest(conn, [str(p) for p in paths], name=name, order="given",
                        allow_duplicate=bool(req and req.allow_duplicate), source_names=[v["file"] for v in videos],
                        progress=lambda f: self._set(job, progress=round(f, 3)))
@@ -304,6 +312,9 @@ def create_app() -> FastAPI:
     app = FastAPI(title="filmtool")
     conn = db.connect()
     jobs = Jobs()
+    # test videos to have on hand after every restart (a free host's disk starts empty)
+    for name in filter(None, (n.strip() for n in os.environ.get("FILMTOOL_TESTDATA_AUTO", "").split(","))):
+        jobs.submit(None, None, test_video=name, only_if_missing=True)
     clear_stale_uploads()
 
     @app.middleware("http")
