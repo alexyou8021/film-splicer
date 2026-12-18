@@ -122,6 +122,11 @@ heights per second (about 1.7 m/s each). Per second it reports how many on-field
 are moving and how fast the three fastest are. Only people at least ~30 px tall count, as
 the boxes of tiny far-away people wobble too much.
 
+For each team it counts the players on the field in view who are **moving** (faster than a
+brisk walk, 0.6 body heights per second), **not moving**, or too far away to tell. On the
+check images, moving players get a thick box and their speed, players not moving get only
+the box's corners, and those too far to tell get a thin box.
+
 It also lists **hints** that a point just ended or is about to start:
 
 - **nobody running**: the three fastest players stay under 0.6 body heights per second for

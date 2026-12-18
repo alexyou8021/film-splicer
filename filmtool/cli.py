@@ -267,12 +267,13 @@ def cmd_players(args):
             cv2.imwrite(str(f), players.draw(frame, by_t[ft], {k: t[k] for k in "AB"}, lines.get(ft, ())))
         print(f"Check images: {out}")
     c = r["counts"]
-    print("Players on the field in view (at most 7 a side), people in view in all, and extras over 7 a side:")
+    print("Players of each team on the field in view: moving / not moving / too far to tell"
+          " (at most 7 a side), and team unsure:")
     for s in range(0, len(c["A"]), args.every):
         if c["A"][s] is not None:
-            print(f"  {_clock(s):>7}  A {c['A'][s]:4.1f}  B {c['B'][s]:4.1f}  ? {c['unknown'][s]:4.1f}"
-                  f"   in view {c['people'][s]:4.1f}  extras {c['extra'][s]:4.1f}"
-                  f"   moving {c['moving'][s]:4.1f}  3 fastest {c['fastest'][s]:4.2f} body heights/s")
+            print(f"  {_clock(s):>7}  A {c['A_moving'][s]:3.1f} / {c['A_still'][s]:3.1f} / {c['A_unsure'][s]:3.1f}"
+                  f"   B {c['B_moving'][s]:3.1f} / {c['B_still'][s]:3.1f} / {c['B_unsure'][s]:3.1f}"
+                  f"   ? {c['unknown'][s]:3.1f}")
     print(f"Field lines found in {len(r['lines'])} of {len(r['samples'])} samples.")
     if r["changes"]:
         print("Crowd changes (a point may have ended or be about to start; hints, not answers):")

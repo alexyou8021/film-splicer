@@ -313,6 +313,14 @@ def speeds(steps: list[dict], ids: list[list[int]], span: float = 1.0) -> list[n
     return out
 
 
+def motion_state(person: dict, min_h: float) -> Optional[str]:
+    """"moving" (faster than a brisk walk), "still", or None when we can't tell: the person is
+    too small for their speed to be measured (box wobble), or wasn't followed long enough."""
+    if person.get("speed") is None or person["box"][3] - person["box"][1] < min_h:
+        return None
+    return "moving" if person["speed"] > MOVING else "still"
+
+
 def analyze_players(path: str, sample_fps: float = SAMPLE_FPS, detector: Optional[Detector] = None,
                     progress: Optional[Callable[[float], None]] = None, keep_frames: tuple = ()) -> dict:
     steps, frames = scan(path, sample_fps, detector, progress, keep_frames)
@@ -378,13 +386,18 @@ def summarize(steps: list[dict], duration: float, sample_fps: float = SAMPLE_FPS
         samples.append({"t": st["t"], "people": people})
 
     n_sec = int(np.ceil(duration)) or 1
-    keys = ("A", "B", "unknown", "off", "people", "extra", "moving", "speed", "fastest")
+    keys = ("A", "B", "unknown", "off", "people", "extra", "moving", "speed", "fastest",
+            "A_moving", "A_still", "A_unsure", "B_moving", "B_still", "B_unsure")
     per_sec = {k: [[] for _ in range(n_sec)] for k in keys}
     size_h = steps[0].get("size", (720, 1280))[0] if steps else 720
     for smp, over in zip(samples, extra):
         c = dict.fromkeys(keys, 0)
         for p in smp["people"]:
             c["off" if not p["on_field"] else (p["team"] or "unknown")] += 1
+            # each on-field player of a team: moving, not moving, or too small/briefly seen to say
+            p["motion"] = motion_state(p, SPEED_MIN_H * size_h) if p["on_field"] else None
+            if p["on_field"] and p["team"] in ("A", "B"):
+                c[f"{p['team']}_{p['motion'] or 'unsure'}"] += 1
         c["people"], c["extra"] = len(smp["people"]), over
         # motion of the people on the field: how many are moving, their typical speed, and
         # the three fastest (cutters, the mark, someone chasing the disc)
@@ -486,13 +499,16 @@ OFF_LABEL = {"beside the camera": "near", "far edge": "far", "standing still": "
 
 
 def draw(frame: np.ndarray, sample: dict, team_rgb: dict, lines: list = ()) -> np.ndarray:
-    """Field lines in green; boxes colored by team (gray: not on the field, with why;
-    yellow: team unsure)."""
+    """Boxes colored by team (gray: not on the field, with why; yellow: team unsure).
+    Moving players get a thick box and their speed; players not moving get only the box's
+    corners; players too small to tell get a thin box."""
     out = frame.copy()
     for x1, y1, x2, y2 in lines:
-        cv2.line(out, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 2)
+        cv2.line(out, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 1)
+    tally = {k: {"moving": 0, "still": 0, None: 0} for k in "AB"}
     for p in sample["people"]:
         x1, y1, x2, y2 = [int(v) for v in p["box"]]
+        motion = p.get("motion")
         if not p["on_field"]:
             col, label = (140, 140, 140), OFF_LABEL.get(p.get("why"), "off")
         elif p["team"] == "A":
@@ -501,16 +517,30 @@ def draw(frame: np.ndarray, sample: dict, team_rgb: dict, lines: list = ()) -> n
             col, label = (255, 0, 255), "B"         # magenta
         else:
             col, label = (0, 220, 255), "?"         # yellow
-        cv2.rectangle(out, (x1, y1), (x2, y2), (0, 0, 0), 4)
-        cv2.rectangle(out, (x1, y1), (x2, y2), col, 2)
+        if p["on_field"] and p["team"] in tally:
+            tally[p["team"]][motion] += 1
+        if p["on_field"] and motion == "moving":
+            label += f" {p['speed']:.1f}"
+            cv2.rectangle(out, (x1, y1), (x2, y2), (0, 0, 0), 6)
+            cv2.rectangle(out, (x1, y1), (x2, y2), col, 3)
+        elif p["on_field"] and motion == "still":
+            k = max(4, min(x2 - x1, y2 - y1) // 3)
+            for cx, cy, dx, dy in ((x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)):
+                for c, t in (((0, 0, 0), 4), (col, 2)):
+                    cv2.line(out, (cx, cy), (cx + dx * k, cy), c, t)
+                    cv2.line(out, (cx, cy), (cx, cy + dy * k), c, t)
+        else:
+            cv2.rectangle(out, (x1, y1), (x2, y2), (0, 0, 0), 3)
+            cv2.rectangle(out, (x1, y1), (x2, y2), col, 1)
         cv2.putText(out, label, (x1, max(12, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
         cv2.putText(out, label, (x1, max(12, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-    a = sum(1 for p in sample["people"] if p["on_field"] and p["team"] == "A")
-    b = sum(1 for p in sample["people"] if p["on_field"] and p["team"] == "B")
-    cv2.putText(out, f"t={sample['t']:.1f}s  on field: A {a}  B {b}", (10, 30),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 5)
-    cv2.putText(out, f"t={sample['t']:.1f}s  on field: A {a}  B {b}", (10, 30),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+    head = [f"t={sample['t']:.1f}s"]
+    for k in "AB":
+        n = tally[k]
+        head.append(f"{k}: {n['moving']} moving, {n['still']} not" + (f", {n[None]} far" if n[None] else ""))
+    text = "   ".join(head)
+    cv2.putText(out, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 5)
+    cv2.putText(out, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
     for i, k in enumerate("AB"):  # jersey color of each team
         if team_rgb.get(k):
             r, g, bl = team_rgb[k]

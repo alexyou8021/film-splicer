@@ -89,3 +89,34 @@ def test_speed_is_in_body_heights_per_second():
     steps = _steps(at, n=10)
     v = players.speeds(steps, [[0]] * 10)
     assert abs(v[5][0] - 1.0) < 0.05
+
+
+def test_motion_state_per_player():
+    big, small = [0, 0, 40, 100], [0, 0, 8, 20]
+    assert players.motion_state({"speed": 1.4, "box": big}, 30) == "moving"
+    assert players.motion_state({"speed": 0.2, "box": big}, 30) == "still"
+    assert players.motion_state({"speed": 1.4, "box": small}, 30) is None     # too small to measure
+    assert players.motion_state({"speed": None, "box": big}, 30) is None      # not followed long enough
+
+
+def test_counts_moving_and_not_per_team():
+    rng = np.random.default_rng(2)
+
+    def at(i):
+        # white: 3 runners crossing the frame; red: 3 standing almost still (small sway)
+        run = [(100 + 40 * i + 80 * k, 200 + 120 * k, 140 + 40 * i + 80 * k, 300 + 120 * k) for k in range(3)]
+        stand = [(700 + 120 * k + 2 * np.sin(i), 200, 740 + 120 * k + 2 * np.sin(i), 300) for k in range(3)]
+        return run + stand
+    steps = _steps(at, n=16)
+    for st in steps:
+        st["colors"] = [np.array([220, 128, 128] if k < 3 else [120, 170, 150]) + rng.normal(0, 3, 3)
+                        for k in range(6)]
+    r = players.summarize(steps, duration=8.0)
+    c = r["counts"]
+    white = "A" if r["teams"]["A"][1] > 150 else "B"          # white has high green too; red doesn't
+    red = "B" if white == "A" else "A"
+    mid = 4
+    assert c[f"{white}_moving"][mid] == 3 and c[f"{white}_still"][mid] == 0
+    assert c[f"{red}_still"][mid] == 3 and c[f"{red}_moving"][mid] == 0
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    assert players.draw(frame, r["samples"][8], r["teams"]).shape == frame.shape
